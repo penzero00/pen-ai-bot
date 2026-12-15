@@ -31,6 +31,12 @@ __pycache__/
 .venv/
 venv/
 
+# Node dependencies (web dashboard Tailwind, copilot relay, any future service)
+node_modules/
+
+# Web dashboard Tailwind: ship compiled assets/app.css only
+web-dashboard/package-lock.json
+
 # Operating System files
 .DS_Store
 Thumbs.db
@@ -39,3 +45,4 @@ Desktop.ini
 # Environment variables & local secrets
 .env
 *.local
+.aider*

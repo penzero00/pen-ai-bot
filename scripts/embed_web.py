@@ -35,17 +35,36 @@ def main():
         print(f"[embed_web] ERROR: Source folder not found: {SRC_DIR}")
         return
 
+    # Wipe destination first so removed/ignored paths cannot linger in LittleFS.
+    if os.path.isdir(DST_DIR):
+        shutil.rmtree(DST_DIR)
     os.makedirs(DST_DIR, exist_ok=True)
+
+    skip_dir_names = {
+        "node_modules",
+        ".git",
+        ".pio",
+        "__pycache__",
+    }
+    skip_file_names = {
+        "package-lock.json",
+        "package.json",
+        "tailwind.config.js",
+        "input.css",
+    }
 
     # Sync files
     total_copied = 0
     total_bytes = 0
     for root, dirs, files in os.walk(SRC_DIR):
+        dirs[:] = [d for d in dirs if d not in skip_dir_names]
         rel_path = os.path.relpath(root, SRC_DIR)
         target_dir = os.path.join(DST_DIR, rel_path)
         os.makedirs(target_dir, exist_ok=True)
 
         for file in files:
+            if file in skip_file_names or file.endswith(".map"):
+                continue
             src_file = os.path.join(root, file)
             dst_file = os.path.join(target_dir, file)
             shutil.copy2(src_file, dst_file)

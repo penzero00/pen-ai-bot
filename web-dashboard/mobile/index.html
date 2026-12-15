@@ -2,22 +2,37 @@
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title id="pageTitle">PenBot // Mobile Companion OS</title>
+  <meta http-equiv="Cache-Control" content="no-store, no-cache, must-revalidate" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+  <title id="pageTitle">CHUWI // Mobile Companion OS</title>
   
-  <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- Local CSS only: robot AP has no internet, so CDN Tailwind/fonts would break the UI -->
+  <link rel="stylesheet" href="../assets/app.css" />
 
   <style>
     body {
-      font-family: 'Outfit', sans-serif;
       touch-action: manipulation;
       -webkit-tap-highlight-color: transparent;
+      --kb-inset: 0px;
     }
-    .mono {
-      font-family: 'JetBrains Mono', monospace;
+    body.keyboard-open > nav {
+      transform: translateY(110%);
+      pointer-events: none;
+      opacity: 0;
+      transition: transform 0.18s ease, opacity 0.18s ease;
+    }
+    body.keyboard-open > main {
+      padding-bottom: calc(1rem + var(--kb-inset)) !important;
+    }
+    body.app-fullscreen.keyboard-open:not(.control-landscape) > main {
+      padding-bottom: calc(1rem + var(--kb-inset)) !important;
+    }
+    body.keyboard-open .tab-panel:not(.hidden) {
+      padding-bottom: 0.5rem;
+    }
+    .kb-scroll-pad {
+      scroll-margin-bottom: calc(1.25rem + var(--kb-inset));
+      scroll-margin-top: 5.5rem;
     }
     .glass {
       background: rgba(24, 24, 27, 0.78);
@@ -44,6 +59,382 @@
     input[type="range"] {
       accent-color: #06b6d4;
     }
+    /* Match glass / zinc-900 form controls — not flat page-black dark mode */
+    select.penbot-select,
+    .penbot-select-trigger {
+      appearance: none;
+      -webkit-appearance: none;
+      -moz-appearance: none;
+      width: 100%;
+      background-color: rgba(24, 24, 27, 0.92);
+      background-image:
+        linear-gradient(45deg, transparent 50%, #67e8f9 50%),
+        linear-gradient(135deg, #67e8f9 50%, transparent 50%),
+        linear-gradient(to right, rgba(255,255,255,0.08), rgba(255,255,255,0.08));
+      background-position:
+        calc(100% - 16px) calc(50% - 2px),
+        calc(100% - 11px) calc(50% - 2px),
+        calc(100% - 2.4rem) 50%;
+      background-size: 5px 5px, 5px 5px, 1px 1.2rem;
+      background-repeat: no-repeat;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 0.75rem;
+      color: #67e8f9;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.25rem;
+      padding: 0.55rem 2.6rem 0.55rem 0.85rem;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    }
+    select.penbot-select:focus,
+    .penbot-select-trigger:focus,
+    .penbot-select-trigger[aria-expanded="true"] {
+      border-color: rgba(6, 182, 212, 0.5);
+      box-shadow: 0 0 0 3px rgba(6, 182, 212, 0.12);
+      background-color: rgba(39, 39, 42, 0.95);
+    }
+    .penbot-select-wrap,
+    .penbot-wifi-dropdown {
+      position: relative;
+      z-index: 1;
+    }
+    .penbot-select-wrap.is-open,
+    .penbot-wifi-dropdown.is-open {
+      z-index: 400;
+    }
+    .glass:has(.penbot-select-wrap.is-open),
+    .glass:has(.penbot-wifi-dropdown.is-open),
+    .tab-panel:has(.penbot-select-wrap.is-open),
+    .tab-panel:has(.penbot-wifi-dropdown.is-open) {
+      position: relative;
+      z-index: 300;
+      overflow: visible;
+    }
+    .penbot-select-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      text-align: left;
+      cursor: pointer;
+      color: #e4e4e7;
+    }
+    .penbot-select-trigger .penbot-select-value {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: #67e8f9;
+    }
+    .penbot-select-menu,
+    .penbot-wifi-menu {
+      position: absolute;
+      z-index: 500;
+      left: 0;
+      right: 0;
+      top: calc(100% + 0.35rem);
+      max-height: 14rem;
+      overflow-y: auto;
+      padding: 0.35rem;
+      border-radius: 1rem;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(24, 24, 27, 0.96);
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+    .penbot-select-menu.hidden { display: none; }
+    .penbot-select-option {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      width: 100%;
+      padding: 0.55rem 0.7rem;
+      border-radius: 0.65rem;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #e4e4e7;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .penbot-select-option:hover,
+    .penbot-select-option.is-active {
+      background: rgba(6, 182, 212, 0.12);
+      border-color: rgba(6, 182, 212, 0.25);
+      color: #a5f3fc;
+    }
+    .penbot-select-option.is-selected {
+      background: rgba(6, 182, 212, 0.2);
+      border-color: rgba(6, 182, 212, 0.45);
+      color: #67e8f9;
+    }
+    /* All tabs: fill the viewport; Control alone uses landscape stage */
+    body.app-fullscreen {
+      height: 100dvh;
+      max-height: 100dvh;
+      overflow: hidden;
+    }
+    body.app-fullscreen > main {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    body.app-fullscreen:not(.control-landscape) > main {
+      padding-bottom: 4.75rem;
+    }
+    body.app-fullscreen:not(.control-landscape) .tab-panel:not(.hidden) {
+      min-height: calc(100dvh - 7.5rem);
+    }
+    #tab-eyes.face-tab-panel:not(.hidden) {
+      display: flex;
+      flex-direction: column;
+      min-height: calc(100dvh - 7.5rem);
+    }
+    .face-touch-btn {
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .face-touch-btn:active,
+    .face-touch-btn.is-pressed {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: rgba(52, 211, 153, 0.55);
+      box-shadow: 0 0 24px rgba(16, 185, 129, 0.25);
+      color: #a7f3d0;
+    }
+    body.control-landscape {
+      overflow: hidden;
+    }
+    body.control-landscape > header.app-header,
+    body.control-landscape > nav {
+      display: none;
+    }
+    body.control-landscape main {
+      padding: 0 !important;
+      overflow: hidden;
+    }
+    body.control-landscape #tab-drive {
+      position: fixed;
+      z-index: 50;
+      inset: 0;
+      width: 100vw;
+      height: 100dvh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(176px, 1.2fr) minmax(0, 1fr);
+      grid-template-rows: 40px minmax(0, 1fr);
+      column-gap: 10px;
+      row-gap: 6px;
+      padding: 8px 8px 10px;
+      background: #09090b;
+      box-sizing: border-box;
+      border: 2px solid rgba(6, 182, 212, 0.45);
+      border-radius: 16px;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+      pointer-events: none; /* outer frame never steals center/stick hits */
+    }
+    @media (orientation: portrait) {
+      body.control-landscape #tab-drive {
+        width: 100dvh;
+        height: 100dvw;
+        top: 50%;
+        left: 50%;
+        right: auto;
+        bottom: auto;
+        transform: translate(-50%, -50%) rotate(90deg);
+        transform-origin: center center;
+      }
+    }
+    #controlHeader {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      min-height: 0;
+    }
+    .stick-col {
+      grid-row: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: stretch;
+      gap: 10px;
+      min-height: 0;
+      min-width: 0;
+      height: 100%;
+      padding: 0;
+      pointer-events: auto;
+      z-index: 2;
+    }
+    .pedal-stack {
+      flex: 1 1 auto;
+      width: 94%;
+      max-width: 260px;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .pedal-btn {
+      flex: 1 1 0;
+      min-height: 52px;
+      border-radius: 18px;
+      border: 2px solid rgba(6, 182, 212, 0.4);
+      background: #18181b;
+      color: #67e8f9;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      pointer-events: auto;
+      cursor: pointer;
+    }
+    .pedal-btn.is-active {
+      border-color: rgba(34, 211, 238, 0.95);
+      background: linear-gradient(145deg, #22d3ee, #2563eb);
+      color: #09090b;
+      box-shadow: 0 0 18px rgba(6, 182, 212, 0.35);
+    }
+    #controlHeader,
+    #controlCenter {
+      pointer-events: auto;
+    }
+    #controlCenter {
+      grid-column: 2;
+      grid-row: 2;
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+      touch-action: manipulation;
+    }
+    #controlFaceRow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      flex: 0 0 auto;
+    }
+    #controlFaceRow canvas {
+      width: 96px;
+      height: 96px;
+      display: block;
+      margin: 0 auto;
+    }
+    .control-action-stack {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 5px;
+      width: 100%;
+      min-width: 0;
+    }
+    .control-action-btn {
+      width: 100%;
+      padding: 0 6px;
+      border-radius: 7px;
+      font-size: 9px;
+      line-height: 1;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .sensor-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 8px;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .sensor-grid > * {
+      min-height: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      box-sizing: border-box;
+    }
+    .header-battery {
+      display: none;
+    }
+    .header-battery-shell {
+      display: none;
+      position: relative;
+      width: 22px;
+      height: 12px;
+      border: 1.5px solid currentColor;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .header-battery-shell::after {
+      content: '';
+      position: absolute;
+      right: -3.5px;
+      top: 2.5px;
+      width: 2px;
+      height: 5px;
+      border-radius: 0 1px 1px 0;
+      background: currentColor;
+    }
+    .header-battery-fill {
+      position: absolute;
+      left: 1.5px;
+      top: 1.5px;
+      bottom: 1.5px;
+      width: 70%;
+      border-radius: 1px;
+      background: currentColor;
+      opacity: 0.85;
+    }
+    .header-battery-bolt {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 2;
+      pointer-events: none;
+    }
+    .header-battery.is-charging {
+      border-color: rgba(34, 211, 238, 0.45);
+      background: rgba(6, 182, 212, 0.12);
+    }
+    .header-battery.is-charging .header-battery-bolt {
+      display: flex;
+    }
+    .header-battery.is-charging .header-battery-text {
+      display: none;
+    }
+    .header-wifi-icon.hidden {
+      display: none;
+    }
+    #navMenuPanel {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 148px;
+      z-index: 80;
+    }
+    #navMenuPanel.hidden {
+      display: none;
+    }
     ::-webkit-scrollbar {
       width: 4px;
       height: 4px;
@@ -52,6 +443,39 @@
       background: #27272a;
       border-radius: 2px;
     }
+    .penbot-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 5.5rem;
+      z-index: 80;
+      transform: translateX(-50%) translateY(8px);
+      padding: 0.55rem 0.95rem;
+      border-radius: 999px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 600;
+      color: #a7f3d0;
+      background: rgba(6, 78, 59, 0.94);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .penbot-toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    .penbot-toast.bad {
+      color: #fecaca;
+      background: rgba(127, 29, 29, 0.94);
+      border-color: rgba(248, 113, 113, 0.45);
+    }
+    button.ai-save-stable {
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.4);
+      cursor: default;
+    }
   </style>
 </head>
 <body class="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col justify-between selection:bg-cyan-500/30">
@@ -59,149 +483,134 @@
   <!-- ===================================================================== -->
   <!-- MOBILE TOP BAR (Fixed Header) -->
   <!-- ===================================================================== -->
-  <header class="sticky top-0 z-40 glass border-b border-white/10 px-3 py-2 flex items-center justify-between">
-    <div class="flex items-center gap-2">
+  <header class="app-header sticky top-0 z-40 glass border-b border-white/10 px-3 py-2 flex items-center justify-between">
+    <div class="flex items-center gap-2 min-w-0">
       <!-- PenBot Square Logo with > 0 eyes -->
-      <svg class="w-6 h-6 text-cyan-400 drop-shadow-[0_0_8px_rgba(6,182,212,0.4)]" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+      <svg class="w-6 h-6 text-cyan-400 drop-shadow-[0_0_8px_rgba(6,182,212,0.4)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor">
         <rect x="2" y="2" width="20" height="20" rx="5" stroke-width="2" stroke="currentColor" fill="rgba(6, 182, 212, 0.12)"/>
         <!-- Left Eye: > -->
         <path d="M6.5 8.5L10.5 12L6.5 15.5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
         <!-- Right Eye: 0 -->
         <rect x="13.5" y="8.5" width="5" height="7" rx="2.5" stroke-width="2"/>
       </svg>
-      <span id="headerBotName" class="font-bold tracking-tight text-white text-sm">PenBot</span>
+      <span id="headerBotName" class="font-bold tracking-tight text-white text-sm truncate">CHUWI</span>
     </div>
 
-    <!-- Header Right: Live Connection Status -->
-    <div id="wsStatusBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-rose-500/15 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 font-semibold">
-      <span id="wsStatusDot" class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
-      <span id="wsModeText">DISCONNECTED</span>
+    <div class="flex items-center gap-2 shrink-0">
+      <div class="header-wifi-icon hidden text-cyan-300" title="PenBot is connected to home Wi-Fi" aria-label="PenBot Wi-Fi connected">
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 12.5c3.5-3.2 10.5-3.2 14 0"></path>
+          <path d="M8.2 15.2c2.2-1.8 5.4-1.8 7.6 0"></path>
+          <path d="M12 18.2h.01"></path>
+        </svg>
+      </div>
+      <div id="wsStatusBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-rose-500/15 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 font-semibold">
+        <span id="wsStatusDot" class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+        <span id="wsModeText">Bot Offline</span>
+      </div>
     </div>
   </header>
 
   <!-- ===================================================================== -->
   <!-- MOBILE SCROLLABLE CONTENT (Tab Panels) -->
   <!-- ===================================================================== -->
-  <main class="flex-1 p-3 pb-24 overflow-y-auto max-w-lg mx-auto w-full space-y-3">
+  <main class="flex-1 p-3 pb-24 overflow-y-auto w-full space-y-3">
 
     <!-- ===================================================================== -->
     <!-- TAB 1: DRIVE & RC KINEMATICS + REAL-TIME SENSORS + LOG -->
     <!-- ===================================================================== -->
-    <div id="tab-drive" class="tab-panel space-y-3">
-      
-      <!-- Mini Display Mirror Banner -->
-      <div class="glass rounded-2xl p-3 flex items-center justify-between">
-        <div class="flex items-center gap-2.5">
-          <canvas id="miniTftCanvas" width="76" height="76" class="rounded-lg bg-black border border-cyan-500/30"></canvas>
-          <div>
-            <div class="text-xs font-bold text-zinc-100">Face Screen</div>
-            <div id="miniEyeStateText" class="text-[11px] mono text-cyan-400 font-semibold">IDLE</div>
+    <div id="tab-drive" class="tab-panel hidden">
+
+      <div id="controlHeader">
+        <div class="flex items-center gap-2 min-w-0">
+          <svg class="w-6 h-6 text-cyan-400 shrink-0 drop-shadow-[0_0_8px_rgba(6,182,212,0.4)]" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+            <rect x="2" y="2" width="20" height="20" rx="5" stroke-width="2" stroke="currentColor" fill="rgba(6, 182, 212, 0.12)"/>
+            <path d="M6.5 8.5L10.5 12L6.5 15.5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <rect x="13.5" y="8.5" width="5" height="7" rx="2.5" stroke-width="2"/>
+          </svg>
+          <span id="controlBotName" class="font-bold tracking-tight text-white text-sm truncate">CHUWI</span>
+        </div>
+        <div class="flex items-center gap-2 relative shrink-0">
+          <div class="header-wifi-icon hidden text-cyan-300" title="PenBot is connected to home Wi-Fi" aria-label="PenBot Wi-Fi connected">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12.5c3.5-3.2 10.5-3.2 14 0"></path>
+              <path d="M8.2 15.2c2.2-1.8 5.4-1.8 7.6 0"></path>
+              <path d="M12 18.2h.01"></path>
+            </svg>
           </div>
-        </div>
-        <button id="quickTouchBtn" class="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-xs mono font-semibold transition active:scale-95">
-          Touch Sensor
-        </button>
-      </div>
-
-      <!-- Virtual Thumb Joystick Card -->
-      <div class="glass rounded-2xl p-4 flex flex-col items-center justify-between">
-        <div class="w-full flex justify-between items-center mb-1">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Wheel Controller</span>
-          <span id="joyTelemetry" class="text-xs mono text-cyan-400 font-bold">X: 0 | Y: 0</span>
-        </div>
-
-        <!-- Touch Area -->
-        <div id="joystickZone" class="relative w-56 h-56 rounded-full bg-zinc-900 border-2 border-cyan-500/30 flex items-center justify-center cursor-pointer select-none touch-none shadow-inner my-2">
-          <div class="absolute inset-5 rounded-full border border-dashed border-white/10 pointer-events-none"></div>
-          <div class="absolute w-full h-[1px] bg-white/10 pointer-events-none"></div>
-          <div class="absolute h-full w-[1px] bg-white/10 pointer-events-none"></div>
-          <div id="joystickKnob" class="w-16 h-16 rounded-full bg-gradient-to-br from-cyan-400 to-blue-500 shadow-[0_0_20px_rgba(6,182,212,0.6)] cursor-grab active:cursor-grabbing transform transition-transform duration-75 flex items-center justify-center text-zinc-950 font-extrabold text-sm select-none">
-            RC
+          <div id="controlWsStatusBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-rose-500/15 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 font-semibold">
+            <span id="controlWsStatusDot" class="h-1.5 w-1.5 rounded-full bg-rose-400"></span>
+            <span id="controlWsModeText">Bot Offline</span>
           </div>
-        </div>
-
-        <div class="w-full flex justify-between items-center text-[10px] mono text-zinc-400 pt-1">
-          <span>Continuous Servos</span>
-          <button id="emergencyStopBtn" class="px-2.5 py-1 rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/30 font-bold active:scale-95">
-            STOP
+          <button id="navMenuBtn" type="button" aria-label="Open menu" class="w-9 h-9 rounded-lg border border-white/10 bg-zinc-900/80 text-zinc-200 flex items-center justify-center hover:bg-zinc-800 active:scale-95">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-width="2.2" d="M4 7h16M4 12h16M4 17h16"></path>
+            </svg>
           </button>
-        </div>
-      </div>
-
-      <!-- Neck Panning Card -->
-      <div class="glass rounded-2xl p-3.5 space-y-2">
-        <div class="flex justify-between items-center">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Neck Pan (Horizontal)</span>
-          <div class="flex items-center gap-2">
-            <span id="panVal" class="text-xs mono font-bold text-cyan-400">90°</span>
-            <button id="centerNeckBtn" class="text-[10px] mono px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-white/10 active:scale-95 transition">Center</button>
+          <div id="navMenuPanel" class="hidden glass rounded-xl border border-white/10 p-1.5 shadow-xl">
+            <button type="button" data-tab="eyes" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Face</button>
+            <button type="button" data-tab="drive" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Control</button>
+            <button type="button" data-tab="connect" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Connect</button>
+            <button type="button" data-tab="ai" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">AI</button>
+            <button type="button" data-tab="system" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">System</button>
           </div>
         </div>
-        <input id="panSlider" type="range" min="0" max="180" value="90" class="w-full h-2 bg-zinc-800 rounded-lg cursor-pointer" />
       </div>
 
-      <!-- Sensor Card: Head Laser ToF with Functional Reset Button -->
-      <div class="glass rounded-2xl p-4 space-y-2">
-        <div class="flex justify-between items-center">
-          <div>
-            <div class="text-xs mono font-bold text-zinc-100">Head Laser (VL53L0X ToF)</div>
-            <div class="text-[10px] mono text-zinc-400">Mounted Above LCD (Pans with Head)</div>
+      <div class="stick-col">
+        <div class="text-[10px] mono text-zinc-400 font-bold">DRIVE</div>
+        <div class="pedal-stack" aria-label="Forward / reverse pedals">
+          <button id="pedalFwd" type="button" class="pedal-btn">FWD</button>
+          <button id="pedalRev" type="button" class="pedal-btn">REV</button>
+        </div>
+        <div id="leftStickVal" class="text-[10px] mono text-cyan-300 font-bold">0</div>
+      </div>
+
+      <div id="controlCenter" class="min-w-0">
+        <div id="controlFaceRow" class="glass rounded-xl px-2 py-1.5">
+          <canvas id="miniTftCanvas" width="96" height="96" class="rounded-lg bg-black border border-cyan-500/30"></canvas>
+          <div class="control-action-stack">
           </div>
-          <span id="tofValueText" class="text-cyan-400 font-bold text-base mono">420 mm</span>
         </div>
-        <input id="tofSimSlider" type="range" min="30" max="1200" value="420" class="w-full h-2 bg-zinc-800 rounded-lg cursor-pointer" />
-        <div class="flex justify-between items-center text-[10px] mono">
-          <button id="tofResetBtn" class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-semibold border border-white/10 active:scale-95 transition">
-            Reset (420 mm)
-          </button>
-          <span class="text-zinc-400">Threshold: 120 mm</span>
-        </div>
-      </div>
 
-      <!-- Sensor Card: Body Ultrasonic with Functional Reset Button -->
-      <div class="glass rounded-2xl p-4 space-y-2">
-        <div class="flex justify-between items-center">
-          <div>
-            <div class="text-xs mono font-bold text-zinc-100">Body Ultrasonic (HC-SR04)</div>
-            <div class="text-[10px] mono text-zinc-400">Mounted in Front Robot Chassis</div>
+        <div class="sensor-grid">
+          <div class="glass rounded-xl px-2.5 py-2 space-y-1">
+            <div class="flex justify-between items-center">
+              <span class="text-[9px] mono uppercase text-zinc-300 font-semibold">Neck Pan</span>
+              <span id="panVal" class="text-[10px] mono font-bold text-cyan-400">90°</span>
+            </div>
+            <input id="panSlider" type="range" min="65" max="135" value="90" class="w-full h-1.5 bg-zinc-800 rounded-lg cursor-pointer" dir="rtl" />
+            <div class="flex justify-between text-[8px] mono text-zinc-500">
+              <span>135°</span>
+              <button id="centerNeckBtn" class="text-cyan-300">Center</button>
+              <span>65°</span>
+            </div>
           </div>
-          <span id="usonicValueText" class="text-cyan-400 font-bold text-base mono">380 mm</span>
-        </div>
-        <input id="usonicSimSlider" type="range" min="20" max="2000" value="380" class="w-full h-2 bg-zinc-800 rounded-lg cursor-pointer" />
-        <div class="flex justify-between items-center text-[10px] mono">
-          <button id="usonicResetBtn" class="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-cyan-300 font-semibold border border-white/10 active:scale-95 transition">
-            Reset (380 mm)
-          </button>
-          <span class="text-zinc-400">Threshold: 120 mm</span>
+          <div class="glass rounded-xl px-2.5 py-2 space-y-1">
+            <div class="text-[9px] mono uppercase text-zinc-300 font-semibold">Ultrasonic</div>
+            <div id="usonicValueText" class="text-[12px] mono text-cyan-400 font-bold">— mm</div>
+            <div class="text-[8px] mono text-zinc-500">HC-SR04 live</div>
+          </div>
+          <div id="cliffFrontCard" class="glass rounded-xl px-2.5 py-2 space-y-1">
+            <div class="text-[9px] mono uppercase text-zinc-300 font-semibold">Front Cliff</div>
+            <div id="cliffFrontValue" class="text-[12px] mono text-cyan-400 font-bold">— mm</div>
+            <div class="text-[8px] mono text-zinc-500">TCRT live</div>
+          </div>
+          <div id="cliffBackCard" class="glass rounded-xl px-2.5 py-2 space-y-1">
+            <div class="text-[9px] mono uppercase text-zinc-300 font-semibold">Back Cliff</div>
+            <div id="cliffBackValue" class="text-[12px] mono text-cyan-400 font-bold">— mm</div>
+            <div class="text-[8px] mono text-zinc-500">TCRT live</div>
+          </div>
         </div>
       </div>
 
-      <!-- Sensor Card: 2x Cliff Sensors -->
-      <div class="grid grid-cols-2 gap-2.5">
-        <button id="cliffLeftBtn" class="glass rounded-2xl p-3 flex flex-col justify-between text-left transition active:scale-95">
-          <div class="text-xs font-semibold text-zinc-200">Front-Left Cliff</div>
-          <div class="text-[10px] mono text-zinc-400 mb-2">TCRT5000 Optical</div>
-          <span id="cliffLeftBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/20 text-emerald-300 font-semibold text-center border border-emerald-500/30">
-            SURFACE OK
-          </span>
-        </button>
-
-        <button id="cliffRightBtn" class="glass rounded-2xl p-3 flex flex-col justify-between text-left transition active:scale-95">
-          <div class="text-xs font-semibold text-zinc-200">Front-Right Cliff</div>
-          <div class="text-[10px] mono text-zinc-400 mb-2">TCRT5000 Optical</div>
-          <span id="cliffRightBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/20 text-emerald-300 font-semibold text-center border border-emerald-500/30">
-            SURFACE OK
-          </span>
-        </button>
-      </div>
-
-      <!-- Live Log (Control Tab) -->
-      <div class="glass rounded-2xl p-3 space-y-1">
-        <div class="flex justify-between items-center text-[10px] mono text-zinc-400">
-          <span class="font-bold text-zinc-300">Event Logs</span>
-          <button class="clear-log-btn text-zinc-500 hover:text-zinc-300">Clear</button>
+      <div class="stick-col">
+        <div class="text-[10px] mono text-zinc-400 font-bold">ROTATE</div>
+        <div class="pedal-stack" aria-label="Rotate left / right pedals">
+          <button id="pedalLeft" type="button" class="pedal-btn">LEFT</button>
+          <button id="pedalRight" type="button" class="pedal-btn">RIGHT</button>
         </div>
-        <div id="eventLog" class="event-log-box h-24 overflow-y-auto bg-black/80 rounded-lg p-2 text-[10px] mono text-zinc-300 space-y-0.5 border border-white/5"></div>
+        <div id="rightStickVal" class="text-[10px] mono text-cyan-300 font-bold">0</div>
       </div>
 
     </div>
@@ -209,23 +618,20 @@
     <!-- ===================================================================== -->
     <!-- TAB 2: EYES & PROCEDURAL FACIAL STATES -->
     <!-- ===================================================================== -->
-    <div id="tab-eyes" class="tab-panel hidden space-y-3">
+    <div id="tab-eyes" class="tab-panel face-tab-panel space-y-3">
       
-      <div class="glass rounded-2xl p-4 flex flex-col items-center">
+      <div class="glass rounded-2xl p-4 flex flex-col items-center shrink-0">
         <div class="w-full flex items-center justify-end mb-3">
-          <button id="touchSimBtn2" class="text-xs mono px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-semibold active:scale-95">
-            Touch Sensor
-          </button>
         </div>
 
         <!-- 240x240 TFT Display Bezel -->
-        <div class="p-2 rounded-2xl bg-zinc-900 border-2 border-zinc-800 neon-cyan-glow">
-          <canvas id="tftCanvas" width="240" height="240" class="rounded-xl bg-black block"></canvas>
+        <div class="p-2 rounded-2xl bg-zinc-900 border-2 border-zinc-800 neon-cyan-glow mx-auto">
+          <canvas id="tftCanvas" width="240" height="240" class="rounded-xl bg-black block mx-auto"></canvas>
         </div>
       </div>
 
       <!-- Procedural Eye Switcher (Clean simple emotion buttons without duplicate links) -->
-      <div class="glass rounded-2xl p-4 space-y-2">
+      <div class="glass rounded-2xl p-4 space-y-2 shrink-0">
         <div class="flex justify-between items-center mb-1">
           <span class="text-xs mono uppercase text-zinc-300 font-semibold">Procedural Eyes</span>
         </div>
@@ -241,14 +647,11 @@
         </div>
       </div>
 
-      <!-- Live Log (Face Tab) -->
-      <div class="glass rounded-2xl p-3 space-y-1">
-        <div class="flex justify-between items-center text-[10px] mono text-zinc-400">
-          <span class="font-bold text-zinc-300">Event Logs</span>
-          <button class="clear-log-btn text-zinc-500 hover:text-zinc-300">Clear</button>
-        </div>
-        <div class="event-log-box h-24 overflow-y-auto bg-black/80 rounded-lg p-2 text-[10px] mono text-zinc-300 space-y-0.5 border border-white/5"></div>
-      </div>
+      <!-- Full-height Touch pad — fills Face-tab dead space (simulates brass head touch → HAPPY) -->
+      <button id="faceTouchBtn" type="button" class="face-touch-btn glass rounded-2xl w-full flex-1 min-h-[9rem] px-4 py-6 flex flex-col items-center justify-center gap-2 border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 active:scale-[0.99] transition" aria-label="Touch — happy reaction">
+        <span class="text-sm mono font-bold uppercase tracking-wide">Touch</span>
+        <span class="text-[10px] mono text-emerald-400/80">Brass head · Happy</span>
+      </button>
 
     </div>
 
@@ -256,35 +659,11 @@
     <!-- TAB 3: CONNECT & WI-FI PAIRING -->
     <!-- ===================================================================== -->
     <div id="tab-connect" class="tab-panel hidden space-y-3">
-      
-      <!-- Network State Banner -->
-      <div class="glass rounded-2xl p-4 space-y-2">
-        <div class="flex items-center justify-between">
-          <span class="text-xs mono text-zinc-300 font-semibold">Hardware Network State</span>
-          <span id="wifiModeBadge" class="px-2 py-0.5 rounded text-[10px] mono bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30">
-            SOFT-AP SETUP
-          </span>
-        </div>
-        <div class="text-xs mono text-zinc-300 space-y-1">
-          <div>IP Address: <strong id="wifiCurrentIp" class="text-cyan-400">192.168.4.1</strong></div>
-          <div>SSID: <strong id="wifiCurrentSsid" class="text-zinc-200">PenBot-Setup</strong></div>
-        </div>
-      </div>
 
       <!-- Quick Pairing QR Card (NO duplicate Show on TFT button) -->
       <div class="glass rounded-2xl p-4 flex flex-col items-center space-y-3">
         <div class="w-full flex items-center justify-between">
           <span class="text-xs mono uppercase text-zinc-300 font-semibold">Connect via QR</span>
-        </div>
-
-        <!-- Mode selector: Wi-Fi AP vs Web URL -->
-        <div class="w-full grid grid-cols-2 gap-1 bg-zinc-900 p-1 rounded-xl border border-white/5 text-[10px] mono">
-          <button id="qrModeWifiBtn" class="py-1 px-2 rounded-lg bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/30">
-            1. Wi-Fi AP
-          </button>
-          <button id="qrModeUrlBtn" class="py-1 px-2 rounded-lg text-zinc-400 hover:text-white">
-            2. Web URL
-          </button>
         </div>
 
         <div class="p-3 rounded-2xl bg-white border-2 border-cyan-500/30 shadow-[0_0_20px_rgba(6,182,212,0.2)]">
@@ -320,10 +699,34 @@
           <div class="text-zinc-500 text-center py-8">Tap "Scan" to discover access points</div>
         </div>
         <input id="wifiSsidInput" type="text" placeholder="Wi-Fi SSID" class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-        <input id="wifiPassInput" type="password" placeholder="Password" class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-        <button id="saveWifiBtn" class="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold text-xs mono active:scale-95 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition">
+        <div class="flex gap-2">
+          <input id="wifiPassInput" type="password" placeholder="Password" autocomplete="off" name="penbot-wifi-pass" class="flex-1 min-w-0 bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+          <button id="togglePassEye" type="button" aria-label="Show Wi-Fi password" title="Show Wi-Fi password" aria-pressed="false" class="w-10 shrink-0 rounded-xl bg-zinc-900 border border-white/10 text-zinc-300 hover:text-white flex items-center justify-center">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+          </button>
+        </div>
+        <p class="text-[10px] leading-relaxed text-amber-300/80">PenBot supports 2.4 GHz Wi-Fi only. A 5 GHz-only network cannot connect.</p>
+        <button id="saveWifiBtn" type="button" class="w-full py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-bold text-xs mono active:scale-95 shadow-[0_0_15px_rgba(6,182,212,0.3)] transition">
           Save &amp; Connect Wi-Fi
         </button>
+      </div>
+
+      <div id="savedWifiModal" class="fixed inset-0 z-[70] hidden items-center justify-center bg-black/70 p-4">
+        <div class="glass w-full max-w-sm rounded-2xl border border-white/10 p-4 space-y-4 shadow-2xl">
+          <div>
+            <div class="text-xs mono uppercase text-zinc-300 font-semibold">Saved Wi-Fi</div>
+            <div id="savedWifiModalSsid" class="mt-1 break-all text-sm mono text-cyan-300"></div>
+          </div>
+          <div id="savedWifiModalStatus" class="text-xs mono text-zinc-400">Choose Connect to reuse the saved password, or Forget to remove it.</div>
+          <div class="grid grid-cols-2 gap-2">
+            <button id="savedWifiForgetBtn" type="button" class="py-2 rounded-xl bg-rose-500/15 text-rose-300 border border-rose-500/30 text-xs mono font-semibold">Forget</button>
+            <button id="savedWifiConnectBtn" type="button" class="py-2 rounded-xl bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-xs mono font-semibold">Connect</button>
+          </div>
+          <button id="savedWifiCancelBtn" type="button" class="w-full py-1.5 text-xs mono text-zinc-400 hover:text-zinc-200">Cancel</button>
+        </div>
       </div>
 
     </div>
@@ -333,10 +736,10 @@
     <!-- ===================================================================== -->
     <div id="tab-ai" class="tab-panel hidden space-y-3">
       
-      <!-- Cloud AI Brain Provider & Universal API Configuration -->
+      <!-- AI Provider / API configuration only -->
       <div class="glass rounded-2xl p-4 space-y-3">
         <div class="flex items-center justify-between">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Cloud AI Brain &amp; API Key</span>
+          <span class="text-xs mono uppercase text-zinc-300 font-semibold">AI Provider</span>
           <span id="aiApiKeyBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
             NO KEY SET
           </span>
@@ -344,36 +747,38 @@
 
         <div>
           <label class="text-[11px] mono text-zinc-400 block mb-1">AI Provider:</label>
-          <select id="aiProviderSelect" class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-cyan-300 outline-none">
-            <option value="gemini" selected>Google Gemini (Gemini 2.5 Flash - Free)</option>
-            <option value="groq">Groq LPU (Llama-3.3-70B - Free)</option>
+          <select id="aiProviderSelect" class="penbot-select w-full">
+            <option value="gemini">Google Gemini (Gemini 2.5 Flash - Free)</option>
+            <option value="groq">Groq LPU (flexible models)</option>
             <option value="openai">OpenAI (GPT-4o / GPT-4o-mini)</option>
+            <option value="azurefoundry">Azure AI Foundry (model endpoint)</option>
+            <option value="copilotrelay">GitHub Copilot (SDK relay)</option>
             <option value="anthropic">Anthropic Claude (Claude 3.5 Sonnet)</option>
             <option value="deepseek">DeepSeek (DeepSeek-V3 / R1)</option>
             <option value="ollama">Ollama / Local LLM (OpenAI-Compatible)</option>
+            <option value="freellmapi" selected>FreeLLMAPI (Qwen 3.5 Max - Free)</option>
+            <option value="nexuslink">NexusLink (Phone Local AI)</option>
             <option value="custom">Custom Endpoint (OpenAI-Compatible)</option>
           </select>
         </div>
 
-        <!-- Custom Base URL (Editable for custom/ollama, auto-fills for others) -->
         <div>
           <label class="text-[11px] mono text-zinc-400 block mb-1">API Endpoint Base URL:</label>
-          <input id="aiBaseUrlInput" type="text" value="https://generativelanguage.googleapis.com"
+          <input id="aiBaseUrlInput" type="text" value="http://192.168.1.20:3001/v1"
                  placeholder="https://api.openai.com/v1"
                  class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
         </div>
 
-        <!-- Model Identifier -->
         <div>
-          <label class="text-[11px] mono text-zinc-400 block mb-1">Model Name:</label>
-          <input id="aiModelInput" type="text" value="gemini-2.5-flash"
-                 placeholder="e.g. gemini-2.5-flash, llama-3.3-70b-versatile, gpt-4o-mini"
+          <label id="aiModelLabel" class="text-[11px] mono text-zinc-400 block mb-1">Model Name:</label>
+          <input id="aiModelInput" type="text" value="qwen/qwen3.5-max:free"
+                 placeholder="e.g. gemini-2.5-flash, openai/gpt-oss-20b, gpt-4o-mini"
                  class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
         </div>
 
         <div>
           <div class="flex justify-between items-center mb-1">
-            <label class="text-[11px] mono text-zinc-400">API Key:</label>
+            <label id="aiCredentialLabel" class="text-[11px] mono text-zinc-400">API Key / relay token:</label>
             <button id="toggleAiKeyVisibility" class="text-[10px] mono text-zinc-400 hover:text-zinc-200">Show Key</button>
           </div>
           <div class="flex gap-2">
@@ -385,68 +790,74 @@
           </div>
         </div>
 
-        <div class="text-[10px] mono text-zinc-400 bg-zinc-900/60 p-2 rounded-xl border border-white/5 space-y-0.5">
-          <div>&bull; Free Keys: <a href="https://aistudio.google.com/app/apikey" target="_blank" class="text-cyan-400 underline">Google AI Studio</a> &bull; <a href="https://console.groq.com/keys" target="_blank" class="text-cyan-400 underline">Groq Console</a></div>
-          <div>&bull; Local LLMs: Ollama default is <code class="text-zinc-300">http://localhost:11434/v1</code></div>
+        <div id="aiUsageDashboard" class="grid grid-cols-2 gap-2">
+          <div class="col-span-2 rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
+            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Active provider / model</div>
+            <div id="aiUsageActive" class="text-[11px] mono text-cyan-200 truncate">—</div>
+          </div>
+          <div class="rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
+            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Tokens in / out</div>
+            <div id="aiUsageTokens" class="text-[11px] mono text-zinc-200">— / —</div>
+          </div>
+          <div class="rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
+            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Requests</div>
+            <div id="aiUsageRequests" class="text-[11px] mono text-zinc-200">0</div>
+          </div>
+          <div id="aiQuotaTelemetry" class="col-span-2 rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2 hidden">
+            <div class="flex items-center justify-between gap-2">
+              <span id="aiQuotaLabel" class="text-[9px] mono uppercase tracking-wider text-zinc-500">Provider quota</span>
+              <span id="aiQuotaPercent" class="text-[11px] mono text-zinc-200">—</span>
+            </div>
+            <div class="h-1.5 mt-1.5 rounded-full bg-zinc-800 overflow-hidden" role="progressbar" aria-label="Provider quota used" aria-valuemin="0" aria-valuemax="100">
+              <div id="aiQuotaBar" class="h-full w-0 rounded-full bg-cyan-400 transition-all duration-500"></div>
+            </div>
+            <div class="flex justify-between gap-2 mt-1 text-[9px] mono text-zinc-400">
+              <span id="aiQuotaUsed">Used —</span>
+              <span id="aiQuotaRemaining">Remaining —</span>
+            </div>
+            <div id="aiQuotaReset" class="text-[9px] mono text-zinc-500 mt-1"></div>
+          </div>
+          <div id="aiQuotaUnavailable" class="col-span-2 text-[9px] mono uppercase tracking-wider text-zinc-500">Provider quota data unavailable</div>
         </div>
       </div>
 
-      <!-- Personal Instructions Card -->
+      <!-- Voice, commands, and speaker test (separate from provider) -->
+      <div class="glass rounded-2xl p-4 space-y-3">
+        <div class="text-xs mono uppercase text-zinc-300 font-semibold">AI Voice &amp; Commands</div>
+        <div id="aiLiveStatus" class="text-[11px] mono text-zinc-400">Waiting for the robot link. Type a command or test the speaker below.</div>
+        <div class="flex gap-2">
+          <textarea id="heardTextInput" rows="3" maxlength="100"
+                 placeholder="CHUWI what time / move forward / hello"
+                 class="flex-1 h-[4.5rem] min-w-0 resize-none bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50"></textarea>
+          <button id="heardSendBtn" type="button"
+                  class="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 text-xs mono font-semibold">
+            Send
+          </button>
+        </div>
+        <div class="pt-3 border-t border-white/5 space-y-1.5">
+          <label class="text-[11px] mono text-zinc-400 block">AI voice test (speaker only)</label>
+          <div class="flex gap-2">
+            <textarea id="speakTestInput" rows="3" maxlength="160"
+                   placeholder="Type words for the robot to speak"
+                   class="flex-1 h-[4.5rem] min-w-0 resize-none bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50"></textarea>
+            <button id="speakTestBtn" type="button"
+                    class="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-xs mono font-semibold">
+              Speak
+            </button>
+          </div>
+          <div class="text-[10px] mono text-zinc-500">Speaks on the robot speaker — not an AI command.</div>
+        </div>
+      </div>
+
       <div class="glass rounded-2xl p-4 space-y-2.5">
-        <div class="flex justify-between items-center">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Personal Instructions</span>
-        </div>
-        <div class="text-[11px] mono text-zinc-400">
-          Define custom behavior, personality traits, and instructions for PenBot:
-        </div>
-        <textarea id="personalInstructionInput" rows="3"
-                  placeholder="e.g. You are PenBot (model pen.v1), an autonomous desktop cyber companion. Respond concisely in under 20 words with witty tech humor and helpfulness."
-                  class="w-full bg-zinc-900 border border-white/10 rounded-xl p-2.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50 resize-none"></textarea>
-        <button id="savePersonalInstructionBtn" class="w-full py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs mono font-semibold active:scale-95 transition">
+        <div class="text-xs mono uppercase text-zinc-300 font-semibold">Personal Instructions</div>
+        <textarea id="personalInstructionInput" rows="3" maxlength="299"
+                  placeholder="Add personality, tone, or response guidance for Chuwi."
+                  class="w-full bg-zinc-900 border border-white/10 rounded-xl p-2.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50 resize-y"></textarea>
+        <button id="savePersonalInstructionBtn" type="button"
+                class="w-full py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs mono font-semibold active:scale-95 transition">
           Save Personal Instructions
         </button>
-      </div>
-
-      <!-- Voice Persona Configuration (Voice # Naming & Customizable) -->
-      <div class="glass rounded-2xl p-4 space-y-3">
-        <div class="flex justify-between items-center">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Voice Persona &amp; Audio</span>
-          <button id="previewVoiceBtn" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 text-xs mono font-semibold border border-cyan-500/30 active:scale-95 transition">
-            Preview Voice
-          </button>
-        </div>
-
-        <div>
-          <label class="text-[11px] mono text-zinc-400 block mb-1">Preset Profile:</label>
-          <select id="voicePersonaSelect" class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none">
-            <option value="1" data-pitch="1.25" data-rate="1.15" selected>Voice 1 (High Pitch / Fast)</option>
-            <option value="2" data-pitch="0.75" data-rate="0.95">Voice 2 (Deep Tactical / Slow)</option>
-            <option value="3" data-pitch="1.05" data-rate="1.00">Voice 3 (Balanced / Natural)</option>
-            <option value="4" data-pitch="1.35" data-rate="1.20">Voice 4 (Playful / Bright)</option>
-            <option value="5" data-pitch="0.85" data-rate="0.90">Voice 5 (Heavy Cyber)</option>
-          </select>
-        </div>
-
-        <div class="grid grid-cols-3 gap-2 text-[11px] mono">
-          <div class="p-2 rounded-xl bg-zinc-900/80 border border-white/5 space-y-1">
-            <div class="flex justify-between text-zinc-400"><span>Pitch:</span><span id="pitchValText" class="text-cyan-400">1.25x</span></div>
-            <input id="voicePitchSlider" type="range" min="0.5" max="2.0" step="0.05" value="1.25" class="w-full h-1 bg-zinc-800 rounded cursor-pointer" />
-          </div>
-          <div class="p-2 rounded-xl bg-zinc-900/80 border border-white/5 space-y-1">
-            <div class="flex justify-between text-zinc-400"><span>Speed:</span><span id="rateValText" class="text-cyan-400">1.15x</span></div>
-            <input id="voiceRateSlider" type="range" min="0.7" max="1.5" step="0.05" value="1.15" class="w-full h-1 bg-zinc-800 rounded cursor-pointer" />
-          </div>
-          <div class="p-2 rounded-xl bg-zinc-900/80 border border-white/5 space-y-1">
-            <div class="flex justify-between text-zinc-400"><span>Vol:</span><span id="volValText" class="text-cyan-400">85%</span></div>
-            <input id="voiceVolSlider" type="range" min="0" max="100" step="5" value="85" class="w-full h-1 bg-zinc-800 rounded cursor-pointer" />
-          </div>
-        </div>
-
-        <div class="flex justify-end">
-          <button id="resetVoiceDefaultsBtn" class="text-[10px] mono text-zinc-400 hover:text-cyan-300 underline">
-            Reset Voice Defaults
-          </button>
-        </div>
       </div>
 
     </div>
@@ -456,22 +867,41 @@
     <!-- ===================================================================== -->
     <div id="tab-system" class="tab-panel hidden space-y-3">
       
-      <!-- Top Section: Robot Identity & Rename Preview -->
+      <!-- Top Section: Robot Identity (wake name fixed) -->
       <div class="glass rounded-2xl p-4 space-y-2.5">
         <div class="flex justify-between items-center">
           <span class="text-xs mono uppercase text-zinc-300 font-semibold">Robot Identity</span>
-          <button id="openRenameModalBtn" class="text-xs mono text-cyan-400 underline">Rename Bot</button>
         </div>
         <div class="flex items-center justify-between p-3 rounded-xl bg-zinc-900/80 border border-white/5">
           <div>
-            <div class="text-[11px] mono text-zinc-400">Current Bot Name:</div>
-            <div id="settingsBotNamePreview" class="text-sm mono font-bold text-cyan-400">PenBot</div>
+            <div class="text-[11px] mono text-zinc-400">Wake name (fixed):</div>
+            <div id="settingsBotNamePreview" class="text-sm mono font-bold text-cyan-400">CHUWI</div>
+            <div class="text-[10px] mono text-zinc-500 mt-1">aliases: chewy / chewey / cheewee</div>
           </div>
           <div class="text-[10px] mono text-zinc-500 text-right">
-            <div>Model: <span class="text-zinc-300">pen.v1</span></div>
-            <div>Firmware: <span class="text-zinc-300">v1.0.0</span></div>
+            <div>Model: <span class="text-zinc-300">penbot</span></div>
+            <div>Firmware: <span data-firmware-name class="text-zinc-300">PenBot Core Multi-Provider AI</span> <span data-firmware-version class="text-zinc-300">v1.3.20</span></div>
+            <div class="text-[10px] text-zinc-500" data-firmware-release>Proven SoftAP+STA join (ch6, quiet boot)</div>
           </div>
         </div>
+      </div>
+
+      <!-- Region & Timezone -->
+      <div class="glass rounded-2xl p-4 space-y-2.5">
+        <div class="flex justify-between items-center">
+          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Region &amp; Timezone</span>
+          <span id="clockPreviewText" class="text-[11px] mono text-cyan-400">--:-- --</span>
+        </div>
+        <p class="text-[11px] mono text-zinc-400">
+          12-hour clock shows for 5s when you ask &quot;what time is it&quot;.
+        </p>
+        <label class="text-[11px] mono text-zinc-400" for="timezoneSelect">Region / City</label>
+        <select id="timezoneSelect" class="penbot-select w-full">
+        </select>
+        <div class="text-[10px] mono text-zinc-500">POSIX TZ: <span id="timezonePosixLabel" class="text-zinc-300">PHT-8</span></div>
+        <button id="saveTimezoneBtn" class="w-full py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs mono font-semibold active:scale-95 transition">
+          Save Timezone
+        </button>
       </div>
 
       <!-- Middle Section: Hardware Specs & Versioning -->
@@ -481,16 +911,17 @@
         </div>
         <div class="text-[11px] mono text-zinc-400 space-y-1.5 divide-y divide-white/5">
           <div class="flex justify-between pt-1"><span>Model Version:</span><span class="text-zinc-200 font-semibold">pen.v1</span></div>
-          <div class="flex justify-between pt-1"><span>Firmware Version:</span><span class="text-zinc-200 font-semibold">v1.0.0</span></div>
+          <div class="flex justify-between pt-1"><span>Firmware:</span><span class="text-zinc-200 font-semibold"><span data-firmware-name>PenBot Core Multi-Provider AI</span> <span data-firmware-version>v1.3.20</span></span></div>
+          <div class="flex justify-between"><span>Release:</span><span data-firmware-release>Proven SoftAP+STA join (ch6, quiet boot)</span></div>
           <div class="flex justify-between pt-1"><span>Microcontroller:</span><span class="text-zinc-200">ESP32-S3 DevKitC-1 (240MHz)</span></div>
           <div class="flex justify-between pt-1"><span>Memory Architecture:</span><span class="text-zinc-200">16MB Flash &bull; 8MB Octal PSRAM</span></div>
           <div class="flex justify-between pt-1"><span>Battery Capacity:</span><span class="text-zinc-200">1S 18650 Li-Ion 3000mAh (5V Boost)</span></div>
           <div class="flex justify-between pt-1"><span>Display:</span><span class="text-zinc-200">1.3" ST7789 IPS LCD (240x240 60FPS)</span></div>
-          <div class="flex justify-between pt-1"><span>Head Distance (Laser):</span><span class="text-zinc-200">VL53L0X Laser ToF (Above LCD)</span></div>
           <div class="flex justify-between pt-1"><span>Body Distance (Usonic):</span><span class="text-zinc-200">HC-SR04 Ultrasonic (Front Chassis)</span></div>
           <div class="flex justify-between pt-1"><span>Cliff &amp; Grab Safety:</span><span class="text-zinc-200">2x TCRT5000 Optical IR Modules</span></div>
           <div class="flex justify-between pt-1"><span>Touch Sensor:</span><span class="text-zinc-200">Top Brass Standoff (GPIO 4)</span></div>
-          <div class="flex justify-between pt-1"><span>Drive &amp; Actuators:</span><span class="text-zinc-200">2x 360° Servos + 1x 180° Neck Pan</span></div>
+          <div class="flex justify-between pt-1"><span>Drive Base:</span><span class="text-zinc-200">2x N20 + DRV8833 (VM 0.1µF+470µF)</span></div>
+          <div class="flex justify-between pt-1"><span>Neck Pan:</span><span class="text-zinc-200">180° servo; 1000µF at servo not boost</span></div>
           <div class="flex justify-between pt-1"><span>Audio Subsystem:</span><span class="text-zinc-200">INMP441 I2S Mic + MAX98357A Amp</span></div>
         </div>
       </div>
@@ -515,22 +946,22 @@
   <!-- ===================================================================== -->
   <!-- MOBILE BOTTOM NAVIGATION BAR (Sticky Dock) -->
   <!-- ===================================================================== -->
-  <nav class="fixed bottom-0 left-0 right-0 z-40 glass border-t border-white/10 px-2 py-1.5 flex justify-around items-center">
+  <nav class="fixed bottom-0 left-0 right-0 z-40 glass border-t border-white/10 px-2 py-1.5 flex justify-around items-center transition-all duration-150">
     
-    <button data-tab="drive" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-cyan-400 transition">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 6H9a7 7 0 00-7 7v1a4 4 0 004 4h1a3 3 0 003-3 1 1 0 012 0 3 3 0 003 3h1a4 4 0 004-4v-1a7 7 0 00-7-7zM6 12h4m-2-2v4m7-2h.01m2-2h.01"></path>
-      </svg>
-      <span class="text-[10px] mono font-bold">Control</span>
-    </button>
-
-    <button data-tab="eyes" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
+    <button data-tab="eyes" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-cyan-400 transition">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <rect x="3.5" y="3.5" width="17" height="17" rx="4" stroke-width="2"></rect>
         <circle cx="9" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
         <circle cx="15" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>
       </svg>
       <span class="text-[10px] mono font-bold">Face</span>
+    </button>
+
+    <button data-tab="drive" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 6H9a7 7 0 00-7 7v1a4 4 0 004 4h1a3 3 0 003-3 1 1 0 012 0 3 3 0 003 3h1a4 4 0 004-4v-1a7 7 0 00-7-7zM6 12h4m-2-2v4m7-2h.01m2-2h.01"></path>
+      </svg>
+      <span class="text-[10px] mono font-bold">Control</span>
     </button>
 
     <button data-tab="connect" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
@@ -549,26 +980,6 @@
     </button>
 
   </nav>
-
-  <!-- ===================================================================== -->
-  <!-- MODAL: RENAME BOT COMPANION -->
-  <!-- ===================================================================== -->
-  <div id="renameModal" class="fixed inset-0 z-50 flex items-center justify-center p-4 modal-backdrop hidden">
-    <div class="glass rounded-2xl p-5 w-full max-w-sm border border-white/10 space-y-3">
-      <div class="flex justify-between items-center">
-        <h3 class="text-xs font-bold mono uppercase text-white">Rename Robot</h3>
-      </div>
-      <div class="text-[11px] mono text-zinc-400">
-        Personalize PenBot's identity, AP SSID prefix, and dashboard title:
-      </div>
-      <input id="newBotNameInput" type="text" maxlength="24" placeholder="e.g. Nova, Dexter"
-             class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-      <div class="flex gap-2">
-        <button id="cancelRenameBtn" class="flex-1 py-2 rounded-xl bg-zinc-800 text-xs mono text-zinc-300">Cancel</button>
-        <button id="confirmRenameBtn" class="flex-1 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-xs mono font-bold text-zinc-950">Rename</button>
-      </div>
-    </div>
-  </div>
 
   <!-- ===================================================================== -->
   <!-- MODAL: FIRMWARE FLASH / OTA UPDATE (Identical to Desktop) -->
@@ -633,11 +1044,37 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     // =========================================================================
     // STATE & DATA MANAGEMENT
     // =========================================================================
+    const TIMEZONE_OPTIONS = [
+      { region: 'Philippines (Manila)', timezone: 'PHT-8', iana: 'Asia/Manila' },
+      { region: 'Singapore', timezone: 'SGT-8', iana: 'Asia/Singapore' },
+      { region: 'Japan (Tokyo)', timezone: 'JST-9', iana: 'Asia/Tokyo' },
+      { region: 'China (Beijing)', timezone: 'CST-8', iana: 'Asia/Shanghai' },
+      { region: 'Hong Kong', timezone: 'HKT-8', iana: 'Asia/Hong_Kong' },
+      { region: 'India (Kolkata)', timezone: 'IST-5:30', iana: 'Asia/Kolkata' },
+      { region: 'Australia (Sydney)', timezone: 'AEST-10AEDT,M10.1.0,M4.1.0/3', iana: 'Australia/Sydney' },
+      { region: 'UK (London)', timezone: 'GMT0BST,M3.5.0/1,M10.5.0', iana: 'Europe/London' },
+      { region: 'Central Europe (Berlin)', timezone: 'CET-1CEST,M3.5.0,M10.5.0/3', iana: 'Europe/Berlin' },
+      { region: 'US Eastern (New York)', timezone: 'EST5EDT,M3.2.0,M11.1.0', iana: 'America/New_York' },
+      { region: 'US Central (Chicago)', timezone: 'CST6CDT,M3.2.0,M11.1.0', iana: 'America/Chicago' },
+      { region: 'US Pacific (Los Angeles)', timezone: 'PST8PDT,M3.2.0,M11.1.0', iana: 'America/Los_Angeles' },
+      { region: 'UTC', timezone: 'UTC0', iana: 'UTC' }
+    ];
+
     const state = {
-      botName: localStorage.getItem('penbot_name') || 'PenBot',
+      botName: 'CHUWI',
       modelVersion: 'pen.v1',
-      firmwareVersion: 'v1.0.0',
-      battery: 88,
+      firmwareVersion: 'v1.3.18',
+      battery: 100,
+      batteryValid: true,
+      batteryCharging: false,
+      wifiConnected: false,
+      wifiRouterConnected: false,
+      wifiInternetChecked: false,
+      wifiInternet: false,
+      wifiApInternetShared: false,
+      wifiSsid: '',
+      wifiSavedSsid: '',
+      wifiIp: '192.168.4.1',
       pan: 90,
       joyX: 0,
       joyY: 0,
@@ -645,17 +1082,299 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       rightSpeed: 0,
       emotion: 0,
       showPairingQr: false,
-      tofMm: 420,
+      showClock: false,
+      clockUntilMs: 0,
+      clockText: '--:-- --',
+      showSpotify: false,
+      spotifyUntilMs: 0,
+      spotifyTitle: '',
+      spotifyArtist: '',
+      region: localStorage.getItem('penbot_region') || 'Philippines (Manila)',
+      timezone: localStorage.getItem('penbot_timezone') || 'PHT-8',
+      timeIana: localStorage.getItem('penbot_time_iana') || 'Asia/Manila',
       usonicMm: 380,
-      cliffL: false,
-      cliffR: false,
+      cliff: false,
       wsConnected: false,
       voiceName: 'Voice 1',
       voiceIndex: 1,
-      voicePitch: 1.25,
-      voiceRate: 1.15,
-      voiceVol: 85
+      voicePitch: 1.12,
+      voiceRate: 0.90,
+      voiceVol: 68,
+      welcomeStartMs: performance.now(),
+      welcomeDone: false,
+      tick: 0
     };
+
+    function clearWifiFormFields() {
+      const ssidInput = document.getElementById('wifiSsidInput');
+      const passInput = document.getElementById('wifiPassInput');
+      if (ssidInput) {
+        ssidInput.value = '';
+        ssidInput.defaultValue = '';
+      }
+      if (passInput) {
+        passInput.value = '';
+        passInput.defaultValue = '';
+      }
+    }
+
+    function homeWifiIsLinked(status = {}) {
+      const connected = !!(status.routerConnected ?? status.wifiRouterConnected ??
+        status.connected ?? status.wifiConnected);
+      const ssid = String(status.ssid || status.wifiSsid || '').trim();
+      const ip = String(status.ip || status.wifiIp || '').trim();
+      if (!connected || !ssid || ssid === 'PenBot-Setup') return false;
+      if (!ip || ip === '192.168.4.1') return false;
+      return true;
+    }
+
+    function homeWifiInternetState(status = {}) {
+      if (!homeWifiIsLinked(status)) return 'offline';
+      const checked = !!(status.internetChecked ?? status.wifiInternetChecked);
+      if (!checked) return 'checking';
+      return (status.internet ?? status.wifiInternet) ? 'online' : 'unavailable';
+    }
+
+    function enhanceNativeSelect(selectEl) {
+      if (!selectEl || selectEl.dataset.enhanced === '1') return;
+      selectEl.dataset.enhanced = '1';
+      selectEl.classList.add('penbot-select');
+      const wrap = document.createElement('div');
+      wrap.className = 'penbot-select-wrap';
+      selectEl.parentNode.insertBefore(wrap, selectEl);
+      wrap.appendChild(selectEl);
+      selectEl.classList.add('hidden');
+      const trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'penbot-select-trigger';
+      trigger.setAttribute('aria-haspopup', 'listbox');
+      trigger.setAttribute('aria-expanded', 'false');
+      const valueEl = document.createElement('span');
+      valueEl.className = 'penbot-select-value';
+      trigger.appendChild(valueEl);
+      const menu = document.createElement('div');
+      menu.className = 'penbot-select-menu hidden';
+      menu.setAttribute('role', 'listbox');
+      wrap.append(trigger, menu);
+      function selectedLabel() {
+        const opt = selectEl.options[selectEl.selectedIndex];
+        return opt ? opt.textContent : 'Select';
+      }
+      function closeAllSelectMenus() {
+        document.querySelectorAll('.penbot-select-menu').forEach((el) => el.classList.add('hidden'));
+        document.querySelectorAll('.penbot-select-trigger').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+        document.querySelectorAll('.penbot-select-wrap.is-open, .penbot-wifi-dropdown.is-open')
+          .forEach((el) => el.classList.remove('is-open'));
+      }
+      function closeMenu() {
+        menu.classList.add('hidden');
+        trigger.setAttribute('aria-expanded', 'false');
+        wrap.classList.remove('is-open');
+      }
+      function renderOptions() {
+        menu.innerHTML = '';
+        Array.from(selectEl.options).forEach((opt) => {
+          if (opt.disabled && !opt.value) return;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'penbot-select-option' + (opt.selected ? ' is-selected' : '');
+          btn.setAttribute('role', 'option');
+          btn.dataset.value = opt.value;
+          btn.textContent = opt.textContent;
+          btn.addEventListener('click', () => {
+            selectEl.value = opt.value;
+            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+            valueEl.textContent = opt.textContent;
+            closeMenu();
+            renderOptions();
+          });
+          menu.appendChild(btn);
+        });
+        valueEl.textContent = selectedLabel();
+      }
+      trigger.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const open = menu.classList.contains('hidden');
+        closeAllSelectMenus();
+        if (open) {
+          renderOptions();
+          menu.classList.remove('hidden');
+          trigger.setAttribute('aria-expanded', 'true');
+          wrap.classList.add('is-open');
+        }
+      });
+      selectEl.addEventListener('change', () => {
+        valueEl.textContent = selectedLabel();
+        renderOptions();
+      });
+      const mo = new MutationObserver(() => renderOptions());
+      mo.observe(selectEl, { childList: true, subtree: true, characterData: true, attributes: true });
+      renderOptions();
+    }
+    document.addEventListener('click', (ev) => {
+      if (!ev.target.closest?.('.penbot-select-wrap') && !ev.target.closest?.('.penbot-wifi-dropdown')) {
+        document.querySelectorAll('.penbot-select-menu').forEach((el) => el.classList.add('hidden'));
+        document.querySelectorAll('.penbot-select-trigger').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+        document.querySelectorAll('.penbot-select-wrap.is-open, .penbot-wifi-dropdown.is-open')
+          .forEach((el) => el.classList.remove('is-open'));
+      }
+    });
+
+    function getRobotHost() {
+      const localHost = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+      return window.location.protocol.startsWith('http') &&
+        window.location.host && !localHost
+        ? window.location.host
+        : 'penbot.local';
+    }
+
+    async function loadFirmwareInfo() {
+      const host = getRobotHost();
+      const url = window.location.protocol === 'http:' &&
+        window.location.hostname !== 'localhost' &&
+        window.location.hostname !== '127.0.0.1' &&
+        window.location.hostname !== '::1' &&
+        window.location.hostname !== '[::1]'
+        ? '/api/bot/info'
+        : `http://${host}/api/bot/info`;
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok) return;
+        const info = await response.json();
+        const version = String(info.firmwareVersion || info.version || '').replace(/^v/i, '');
+        const name = String(info.firmwareName || '').trim();
+        const release = String(info.releaseName || '').trim();
+        if (version) {
+          state.firmwareVersion = `v${version}`;
+          document.querySelectorAll('[data-firmware-version]').forEach((el) => {
+            el.textContent = state.firmwareVersion;
+          });
+        }
+        if (name) {
+          document.querySelectorAll('[data-firmware-name]').forEach((el) => {
+            el.textContent = name;
+          });
+        }
+        if (release) {
+          document.querySelectorAll('[data-firmware-release]').forEach((el) => {
+            el.textContent = release;
+          });
+        }
+      } catch (error) {
+        console.warn('Firmware info unavailable:', error);
+      }
+    }
+
+    function formatClock12(date = new Date(), iana = state.timeIana) {
+      try {
+        const parts = new Intl.DateTimeFormat('en-US', {
+          timeZone: iana || 'UTC',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        }).formatToParts(date);
+        const hour = parts.find((p) => p.type === 'hour')?.value || '--';
+        const minute = parts.find((p) => p.type === 'minute')?.value || '--';
+        const dayPeriod = (parts.find((p) => p.type === 'dayPeriod')?.value || '').toUpperCase();
+        return `${hour}:${minute} ${dayPeriod}`.trim();
+      } catch (_) {
+        let h = date.getHours();
+        const m = date.getMinutes();
+        const ap = h >= 12 ? 'PM' : 'AM';
+        h = h % 12;
+        if (h === 0) h = 12;
+        return `${h}:${String(m).padStart(2, '0')} ${ap}`;
+      }
+    }
+
+    function drawDigitalClock() {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 240, 240);
+      const text = state.clockText || formatClock12();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#00f2fe';
+      ctx.shadowColor = '#00f2fe';
+      ctx.shadowBlur = 16;
+      ctx.font = 'bold 36px "JetBrains Mono", monospace';
+      ctx.fillText(text, 120, 118);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 14px "JetBrains Mono", monospace';
+      ctx.fillText('TIME', 120, 158);
+      drawBatteryHud();
+    }
+
+    function fitSpotifyLine(text, maxChars) {
+      const s = String(text || '').trim();
+      if (!s) return '';
+      if (s.length <= maxChars) return s;
+      return s.slice(0, Math.max(1, maxChars - 3)) + '...';
+    }
+
+    function drawSpotifyNowPlaying() {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 240, 240);
+      const green = '#1DB954';
+      ctx.beginPath();
+      ctx.arc(120, 52, 22, 0, Math.PI * 2);
+      ctx.fillStyle = green;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(120, 52, 16, 0, Math.PI * 2);
+      ctx.fillStyle = '#000000';
+      ctx.fill();
+      ctx.strokeStyle = green;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(120, 52, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(120, 52, 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(120, 52, 2, 0, Math.PI * 2);
+      ctx.fillStyle = green;
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = green;
+      ctx.font = 'bold 14px "JetBrains Mono", monospace';
+      ctx.fillText('SPOTIFY', 120, 80);
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
+      ctx.fillText('NOW PLAYING', 120, 100);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 16px "JetBrains Mono", monospace';
+      ctx.fillText(fitSpotifyLine(state.spotifyTitle || 'Music', 18), 120, 122);
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 13px "JetBrains Mono", monospace';
+      ctx.fillText(fitSpotifyLine(state.spotifyArtist || 'Spotify', 20), 120, 148);
+
+      const barBase = 200;
+      const barW = 10;
+      const gap = 8;
+      const nBars = 7;
+      const totalW = nBars * barW + (nBars - 1) * gap;
+      const startX = (240 - totalW) / 2;
+      for (let i = 0; i < nBars; i++) {
+        const phase = state.tick * 0.18 + i * 0.9;
+        let h = 10 + (Math.sin(phase) * 0.5 + 0.5) * 28;
+        h = Math.max(6, Math.min(36, h));
+        const x = startX + i * (barW + gap);
+        const y = barBase - h;
+        ctx.fillStyle = i === 3 ? green : (i % 2 ? '#06c040' : '#444444');
+        if (ctx.roundRect) {
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, h, 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(x, y, barW, h);
+        }
+      }
+      drawBatteryHud();
+    }
 
     // -------------------------------------------------------------------------
     // CANVAS & 60FPS PROCEDURAL EYES ENGINE (100% IDENTICAL TO DESKTOP)
@@ -666,36 +1385,488 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const miniCtx = miniCanvas ? miniCanvas.getContext('2d') : null;
 
     // -------------------------------------------------------------------------
-    // BATTERY HUD: COMPACT LENGTH (27PX), PERCENTAGE STRICTLY INSIDE
+    // BOOT WELCOME (mirrors firmware ST7789 splash)
     // -------------------------------------------------------------------------
-    function drawBatteryHud() {
+    function easeOutCubic(t) {
+      if (t <= 0) return 0;
+      if (t >= 1) return 1;
+      const u = 1 - t;
+      return 1 - u * u * u;
+    }
+
+    function drawPenBotLogo(cx, cy, size, color = '#00f2fe') {
+      const s = Math.max(8, size);
+      const u = s / 24;
+      const x0 = cx - s * 0.5;
+      const y0 = cy - s * 0.5;
       ctx.save();
-      ctx.shadowBlur = 0;
-      const pct = state.battery;
-      const color = pct > 20 ? '#34d399' : '#f43f5e';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
 
-      // Compact battery outer rectangle (27x14px) at top-right
+      ctx.beginPath();
+      ctx.roundRect(x0 + 2 * u, y0 + 2 * u, 20 * u, 20 * u, 5 * u);
+      ctx.fillStyle = 'rgba(6, 182, 212, 0.12)';
+      ctx.fill();
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(204, 8, 27, 14);
+      ctx.lineWidth = Math.max(1.5, 2 * u);
+      ctx.stroke();
 
-      // Positive terminal nub
-      ctx.fillStyle = color;
-      ctx.fillRect(231, 11, 2.5, 8);
+      ctx.beginPath();
+      ctx.moveTo(x0 + 6.5 * u, y0 + 8.5 * u);
+      ctx.lineTo(x0 + 10.5 * u, y0 + 12 * u);
+      ctx.lineTo(x0 + 6.5 * u, y0 + 15.5 * u);
+      ctx.lineWidth = Math.max(1.5, 2.2 * u);
+      ctx.stroke();
 
-      // Proportional level bar fill inside the battery
-      const fillW = Math.max(0, Math.round((pct / 100) * 23));
-      ctx.fillStyle = pct > 20 ? 'rgba(52, 211, 153, 0.28)' : 'rgba(244, 63, 94, 0.28)';
-      ctx.fillRect(206, 10, fillW, 10);
-
-      // Percentage number rendered strictly INSIDE the battery
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${pct}%`, 217.5, 15);
+      ctx.beginPath();
+      ctx.roundRect(x0 + 13.5 * u, y0 + 8.5 * u, 5 * u, 7 * u, 2.5 * u);
+      ctx.stroke();
       ctx.restore();
     }
+
+    function renderWelcomeAnimation(elapsedMs) {
+      const logoFinal = 34;
+      const logoBig = 118;
+      const brandCy = 108;
+      const letters = 'pen';
+      const letterCount = 3;
+      const charW = 18;
+      const gap = 10;
+      const T_SHRINK = 750;
+      const T_HOLD = 180;
+      const T_LETTER0 = T_SHRINK + T_HOLD;
+      const T_LETTER_GAP = 220;
+      const T_VERSION = T_LETTER0 + letterCount * T_LETTER_GAP + 260;
+      const T_END = 3400;
+
+      if (elapsedMs >= T_END) return false;
+
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 240, 240);
+
+      let logoSize = logoFinal;
+      if (elapsedMs < T_SHRINK) {
+        const t = easeOutCubic(elapsedMs / T_SHRINK);
+        logoSize = logoBig + (logoFinal - logoBig) * t;
+      }
+
+      let visible = 0;
+      if (elapsedMs >= T_LETTER0) {
+        visible = Math.min(letterCount, 1 + Math.floor((elapsedMs - T_LETTER0) / T_LETTER_GAP));
+      }
+
+      const textW = visible * charW;
+      const groupW = visible > 0 ? textW + gap + logoSize : logoSize;
+      const groupLeft = 120 - groupW / 2;
+      const logoCx = visible > 0 ? groupLeft + textW + gap + logoSize / 2 : 120;
+
+      drawPenBotLogo(logoCx, brandCy, logoSize);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      for (let i = 0; i < visible; i++) {
+        const appearAt = T_LETTER0 + i * T_LETTER_GAP;
+        const age = elapsedMs - appearAt;
+        let yOff = 0;
+        let scale = 1;
+        if (age < 160) {
+          const p = easeOutCubic(age / 160);
+          yOff = (1 - p) * -12;
+          scale = 1.55 - 0.55 * p;
+        }
+        const lx = groupLeft + i * charW + charW / 2;
+        ctx.save();
+        ctx.translate(lx, brandCy + yOff);
+        ctx.scale(scale, scale);
+        ctx.font = 'bold 22px "JetBrains Mono", monospace';
+        ctx.fillText(letters[i], 0, 0);
+        ctx.restore();
+      }
+
+      if (elapsedMs >= T_VERSION) {
+        const age = elapsedMs - T_VERSION;
+        let yOff = 0;
+        let alpha = 1;
+        if (age < 280) {
+          const p = easeOutCubic(age / 280);
+          yOff = (1 - p) * 10;
+          alpha = p;
+        }
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#a1a1aa';
+        ctx.font = '600 13px "JetBrains Mono", monospace';
+        ctx.textBaseline = 'top';
+        ctx.fillText('penbot v1', 120, brandCy + 30 + yOff);
+        ctx.globalAlpha = 1;
+      }
+
+      return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // BATTERY HUD: COMPACT LENGTH (27PX), PERCENTAGE STRICTLY INSIDE
+    // -------------------------------------------------------------------------
+    function updateHeaderBattery() {}
+
+    let lastScanNetworks = [];
+    function renderScannedNetworks(networks) {
+      const listEl = document.getElementById('scannedNetworksList');
+      const ssidInput = document.getElementById('wifiSsidInput');
+      const passInput = document.getElementById('wifiPassInput');
+      if (!listEl) return;
+      if (Array.isArray(networks)) lastScanNetworks = networks;
+      const saved = String(state.wifiSavedSsid || '').trim();
+      const merged = [];
+      const seen = new Set();
+      if (saved) {
+        const hit = lastScanNetworks.find((n) => n && n.ssid === saved);
+        merged.push({
+          ssid: saved,
+          rssi: hit && typeof hit.rssi === 'number' ? hit.rssi : null,
+          secure: hit ? !!hit.secure : true,
+          saved: true
+        });
+        seen.add(saved);
+      }
+      lastScanNetworks.forEach((n) => {
+        if (!n || !n.ssid || seen.has(n.ssid)) return;
+        seen.add(n.ssid);
+        merged.push(Object.assign({}, n, { saved: n.saved || n.ssid === saved }));
+      });
+      listEl.innerHTML = '';
+      if (!merged.length) {
+        listEl.innerHTML = '<div class="text-zinc-500 text-center py-8">Tap "Scan" to discover access points</div>';
+        return;
+      }
+      merged.forEach((net) => {
+        const row = document.createElement('div');
+        row.className = net.saved
+          ? 'flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 cursor-pointer border border-cyan-500/30 transition'
+          : 'flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-zinc-900/90 hover:bg-cyan-500/15 cursor-pointer border border-white/5 transition';
+        const lockText = net.secure ? 'SECURE' : 'OPEN';
+        const hasRssi = typeof net.rssi === 'number' && net.rssi !== 0;
+        const bars = !hasRssi ? '----' : (net.rssi > -60 ? '||||' : (net.rssi > -75 ? '|||.' : '||..'));
+        const barColor = !hasRssi ? 'text-zinc-500' : (net.rssi > -60 ? 'text-emerald-400' : (net.rssi > -75 ? 'text-amber-400' : 'text-rose-400'));
+        const name = document.createElement('div');
+        name.className = 'flex items-center gap-2';
+        const marker = document.createElement('span');
+        marker.className = `text-[9px] mono ${net.saved ? 'text-cyan-300' : 'text-zinc-500'}`;
+        marker.textContent = net.saved ? '[SAVED]' : `[${lockText}]`;
+        const ssid = document.createElement('span');
+        ssid.className = 'font-medium text-zinc-100';
+        ssid.textContent = net.ssid;
+        name.append(marker, ssid);
+        const signal = document.createElement('span');
+        signal.className = `font-bold ${barColor}`;
+        signal.textContent = bars;
+        row.append(name, signal);
+        row.addEventListener('click', () => {
+          if (net.saved) {
+            openSavedWifiModal(net.ssid);
+            return;
+          }
+          if (ssidInput) ssidInput.value = net.ssid;
+          if (passInput) passInput.focus();
+          logEvent(`Selected SSID: ${net.ssid}`, 'text-cyan-300');
+        });
+        listEl.appendChild(row);
+      });
+    }
+
+    let activeSavedWifiSsid = '';
+    const savedWifiModal = document.getElementById('savedWifiModal');
+    if (savedWifiModal) document.body.appendChild(savedWifiModal);
+    const savedWifiModalSsid = document.getElementById('savedWifiModalSsid');
+    const savedWifiModalStatus = document.getElementById('savedWifiModalStatus');
+    const savedWifiConnectBtn = document.getElementById('savedWifiConnectBtn');
+    const savedWifiForgetBtn = document.getElementById('savedWifiForgetBtn');
+
+    function syncSavedWifiModalConnectLabel() {
+      const linkedHere = !!(state.wifiRouterConnected &&
+        activeSavedWifiSsid && state.wifiSsid === activeSavedWifiSsid);
+      if (savedWifiConnectBtn) {
+        savedWifiConnectBtn.textContent = linkedHere ? 'Reconnect' : 'Connect';
+      }
+      if (savedWifiModalStatus && activeSavedWifiSsid) {
+        savedWifiModalStatus.textContent = linkedHere
+          ? `Already linked to "${activeSavedWifiSsid}". Reconnect to rejoin, or Forget to remove it.`
+          : 'Choose Connect to reuse the saved password, or Forget to remove it.';
+      }
+    }
+
+    function openSavedWifiModal(ssid) {
+      activeSavedWifiSsid = ssid;
+      if (savedWifiModalSsid) savedWifiModalSsid.textContent = ssid;
+      syncSavedWifiModalConnectLabel();
+      savedWifiModal?.classList.remove('hidden');
+      savedWifiModal?.classList.add('flex');
+    }
+
+    function closeSavedWifiModal() {
+      savedWifiModal?.classList.add('hidden');
+      savedWifiModal?.classList.remove('flex');
+      activeSavedWifiSsid = '';
+    }
+
+    document.getElementById('savedWifiCancelBtn')?.addEventListener('click', closeSavedWifiModal);
+    savedWifiModal?.addEventListener('click', (event) => {
+      if (event.target === savedWifiModal) closeSavedWifiModal();
+    });
+
+    savedWifiConnectBtn?.addEventListener('click', async () => {
+      const ssid = activeSavedWifiSsid;
+      if (!ssid) return;
+      const wasLinked = !!(state.wifiRouterConnected && state.wifiSsid === ssid);
+      savedWifiConnectBtn.disabled = true;
+      savedWifiForgetBtn.disabled = true;
+      savedWifiModalStatus.textContent = wasLinked
+        ? `Saving reconnect for "${ssid}" — robot will reboot and auto-join…`
+        : `Saving "${ssid}" — robot will reboot and auto-join…`;
+      const deviceOrigin = window.location.protocol.startsWith('http') &&
+        !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+      const host = getRobotHost();
+      const apiBase = deviceOrigin ? '' : `http://${host}`;
+      try {
+        const connectRes = await fetch(`${apiBase}/api/wifi/connect`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ssid, reuseSavedPass: true })
+        });
+        if (!connectRes.ok) throw new Error(`HTTP ${connectRes.status}`);
+        const connectBody = await connectRes.json().catch(() => ({}));
+        if (connectBody.reboot) {
+          savedWifiModalStatus.textContent =
+            'Credentials saved. PenBot reboots in ~2s, then auto-joins. Reconnect to PenBot-Setup after restart.';
+          logEvent(savedWifiModalStatus.textContent, 'text-cyan-300');
+        }
+        const deadline = Date.now() + 90000;
+        let lastStatus = null;
+        let sawRebootGap = false;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          try {
+            const statusRes = await fetch(`${apiBase}/api/wifi/status`, { cache: 'no-store' });
+            if (!statusRes.ok) {
+              sawRebootGap = true;
+              savedWifiModalStatus.textContent = 'Waiting for reboot…';
+              continue;
+            }
+            lastStatus = await statusRes.json();
+            updateWifiUi(lastStatus);
+            if (lastStatus.rebooting) {
+              savedWifiModalStatus.textContent = 'Rebooting…';
+              continue;
+            }
+            if (homeWifiIsLinked(lastStatus) && lastStatus.ssid === ssid) {
+              clearWifiFormFields();
+              syncSavedWifiModalConnectLabel();
+              const internetState = homeWifiInternetState(lastStatus);
+              if (internetState === 'online') {
+                savedWifiModalStatus.textContent = `Connected to "${ssid}" at ${lastStatus.ip} with Internet.`;
+                logEvent(savedWifiModalStatus.textContent, 'text-emerald-400 font-semibold');
+              } else if (internetState === 'unavailable') {
+                savedWifiModalStatus.textContent = `Joined "${ssid}" at ${lastStatus.ip}. Internet probe failed — AI may still work after DNS settles; retry in ~20s.`;
+                logEvent(savedWifiModalStatus.textContent, 'text-amber-300 font-semibold');
+              } else {
+                savedWifiModalStatus.textContent = `Joined "${ssid}" at ${lastStatus.ip}. Checking Internet…`;
+                logEvent(savedWifiModalStatus.textContent, 'text-emerald-400 font-semibold');
+              }
+              return;
+            }
+            if (sawRebootGap && lastStatus.willAutoJoin) {
+              savedWifiModalStatus.textContent = 'Auto-joining after reboot…';
+            }
+          } catch (statusError) {
+            sawRebootGap = true;
+            savedWifiModalStatus.textContent = 'Waiting for reboot… reconnect to PenBot-Setup if needed.';
+          }
+        }
+        savedWifiModalStatus.textContent = homeWifiInternetState(lastStatus) === 'checking'
+          ? `Router link to "${ssid}" is up, but the Internet check did not finish.`
+          : lastStatus?.disconnectReason === 15
+          ? 'Wi-Fi handshake timed out (reason 15). Check the saved password and router security.'
+          : `PenBot did not connect to "${ssid}". After reboot, reconnect to PenBot-Setup and check the 2.4 GHz password.`;
+        logEvent(savedWifiModalStatus.textContent, 'text-rose-400');
+      } catch (error) {
+        savedWifiModalStatus.textContent = `Connect request failed: ${error.message}`;
+        logEvent(savedWifiModalStatus.textContent, 'text-rose-400');
+      } finally {
+        savedWifiConnectBtn.disabled = false;
+        savedWifiForgetBtn.disabled = false;
+      }
+    });
+
+    savedWifiForgetBtn?.addEventListener('click', async () => {
+      if (!activeSavedWifiSsid) return;
+      const forgotten = activeSavedWifiSsid;
+      savedWifiConnectBtn.disabled = true;
+      savedWifiForgetBtn.disabled = true;
+      savedWifiModalStatus.textContent = 'Forgetting saved Wi-Fi…';
+      const deviceOrigin = window.location.protocol.startsWith('http') &&
+        !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+      const host = getRobotHost();
+      const apiBase = deviceOrigin ? '' : `http://${host}`;
+      try {
+        const res = await fetch(`${apiBase}/api/wifi/reset`, { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        state.wifiConnected = false;
+        state.wifiRouterConnected = false;
+        state.wifiSsid = '';
+        state.wifiSavedSsid = '';
+        state.wifiIp = '192.168.4.1';
+        lastScanNetworks = lastScanNetworks.map((n) =>
+          n && n.ssid === forgotten ? Object.assign({}, n, { saved: false }) : n
+        );
+        clearWifiFormFields();
+        updateWifiUi({
+          connected: false,
+          routerConnected: false,
+          savedSsid: '',
+          ssid: '',
+          ip: '192.168.4.1',
+          internetChecked: true,
+          internet: false
+        });
+        renderScannedNetworks();
+        logEvent(`Forgot saved Wi-Fi "${forgotten}".`, 'text-amber-300');
+        closeSavedWifiModal();
+      } catch (error) {
+        savedWifiModalStatus.textContent = `Forget request failed: ${error.message}`;
+        logEvent(savedWifiModalStatus.textContent, 'text-rose-400');
+      } finally {
+        savedWifiConnectBtn.disabled = false;
+        savedWifiForgetBtn.disabled = false;
+      }
+    });
+
+    function updateHeaderWifi(connected) {
+      state.wifiConnected = !!connected;
+      document.querySelectorAll('.header-wifi-icon').forEach((icon) => {
+        const internetAvailable = state.wifiConnected &&
+          state.wifiInternetChecked && state.wifiInternet;
+        icon.classList.toggle('hidden', !internetAvailable);
+        const internetState = homeWifiInternetState({
+          connected: state.wifiConnected,
+          ssid: state.wifiSsid,
+          ip: state.wifiIp,
+          internetChecked: state.wifiInternetChecked,
+          internet: state.wifiInternet
+        });
+        const label = state.wifiConnected
+          ? internetState === 'online'
+            ? 'PenBot is connected to home Wi-Fi with Internet'
+            : internetState === 'unavailable'
+              ? 'PenBot is connected to home Wi-Fi; Internet is unavailable'
+              : 'PenBot is connected to home Wi-Fi; Internet is being checked'
+          : 'PenBot is not connected to home Wi-Fi';
+        icon.title = label;
+        icon.setAttribute('aria-label', label);
+      });
+    }
+
+    function updateWifiUi(status) {
+      const linked = homeWifiIsLinked(status);
+      state.wifiRouterConnected = linked;
+      const internetState = homeWifiInternetState(status);
+      state.wifiConnected = linked;
+      state.wifiSsid = linked ? (status.ssid || '') : '';
+      state.wifiIp = linked ? (status.ip || '') : (status.ip || '192.168.4.1');
+      if (status.savedSsid !== undefined) state.wifiSavedSsid = status.savedSsid || '';
+      if (status.internetChecked !== undefined) state.wifiInternetChecked = !!status.internetChecked;
+      if (status.internet !== undefined) state.wifiInternet = !!status.internet;
+      if (status.apInternetShared !== undefined) state.wifiApInternetShared = !!status.apInternetShared;
+      // Linked to house Wi-Fi: always empty the credential inputs.
+      if (linked) clearWifiFormFields();
+      const badge = document.getElementById('wifiModeBadge');
+      if (badge) {
+        badge.textContent = internetState === 'online'
+          ? 'INTERNET AVAILABLE'
+          : internetState === 'unavailable'
+            ? 'ROUTER LINKED · NO INTERNET'
+            : internetState === 'checking'
+              ? 'ROUTER LINKED · CHECKING'
+              : 'NOT CONNECTED';
+        badge.className = internetState === 'online'
+          ? 'px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30'
+          : internetState === 'checking'
+            ? 'px-2 py-0.5 rounded text-[10px] mono bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/30'
+            : 'px-2 py-0.5 rounded text-[10px] mono bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/30';
+      }
+      const ip = document.getElementById('wifiCurrentIp');
+      const connectedSsid = document.getElementById('wifiCurrentSsid');
+      if (ip) ip.textContent = state.wifiIp;
+      if (connectedSsid) connectedSsid.textContent = state.wifiRouterConnected ? state.wifiSsid : 'Not connected';
+      updateHeaderWifi(state.wifiConnected);
+      syncWifiConnectButton();
+      renderScannedNetworks();
+    }
+
+    function syncWifiConnectButton(forceLabel) {
+      const btn = document.getElementById('saveWifiBtn');
+      if (!btn || btn.disabled) return;
+      if (forceLabel) {
+        btn.textContent = forceLabel;
+        return;
+      }
+      btn.textContent = state.wifiRouterConnected ? 'Reconnect' : 'Save & Connect Wi-Fi';
+    }
+
+    async function refreshHeaderWifi() {
+      const host = getRobotHost();
+      const isDeviceOrigin = window.location.protocol.startsWith('http') &&
+        !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname);
+      const statusUrl = isDeviceOrigin
+        ? '/api/wifi/status'
+        : `http://${host}/api/wifi/status`;
+      try {
+        const res = await fetch(statusUrl, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const status = await res.json();
+        updateWifiUi(status);
+      } catch (error) {
+        updateWifiUi({
+          connected: false,
+          routerConnected: false,
+          ssid: '',
+          ip: '192.168.4.1',
+          internetChecked: true,
+          internet: false
+        });
+      }
+    }
+
+    refreshHeaderWifi();
+    setInterval(refreshHeaderWifi, 5000);
+
+    function drawBatteryHud() {
+      if (!state.wifiConnected || !state.wifiInternetChecked || !state.wifiInternet) return;
+      ctx.save();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#00f2fe';
+      ctx.fillStyle = '#00f2fe';
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      const cx = 214;
+      const cy = 14;
+      ctx.beginPath();
+      ctx.arc(cx, cy + 4, 2, 0, Math.PI * 2);
+      ctx.fill();
+      for (const r of [5, 8, 11]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy + 5, r, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function mirrorMiniFace() {
+      if (!miniCtx || !miniCanvas) return;
+      miniCtx.drawImage(canvas, 0, 0, miniCanvas.width, miniCanvas.height);
+      // Face-only preview (no HUD overlay)
+    }
+
+    updateHeaderBattery();
 
     // -------------------------------------------------------------------------
     // CANVAS AP SETUP QR SCREEN (Clean layout, no emojis)
@@ -709,14 +1880,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       ctx.font = 'bold 12px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(`${state.botName.toUpperCase()} SETUP`, 120, 22);
+      ctx.fillText('PENBOT SETUP', 120, 22);
 
       drawBatteryHud();
 
       // Render QR code to Canvas
       try {
         const qr = qrcode(0, 'M');
-        const apSsid = `${state.botName}-Setup`;
+        const apSsid = `PenBot-Setup`;
         qr.addData(`WIFI:S:${apSsid};T:WPA;P:12345678;;`);
         qr.make();
         const modCount = qr.getModuleCount();
@@ -747,7 +1918,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       ctx.textAlign = 'center';
       ctx.font = 'bold 12px "JetBrains Mono", monospace';
       ctx.fillStyle = '#fbbf24';
-      ctx.fillText(`SSID: ${state.botName}-Setup`, 120, 158);
+      ctx.fillText(`SSID: PenBot-Setup`, 120, 158);
 
       ctx.fillStyle = '#ffffff';
       ctx.fillText('PASS: 12345678', 120, 178);
@@ -766,9 +1937,36 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     function renderEyes() {
       state.tick = (state.tick || 0) + 1;
 
+      if (!state.welcomeDone) {
+        const elapsed = performance.now() - state.welcomeStartMs;
+        if (renderWelcomeAnimation(elapsed)) {
+          mirrorMiniFace();
+          requestAnimationFrame(renderEyes);
+          return;
+        }
+        state.welcomeDone = true;
+      }
+
       if (state.showPairingQr) {
         renderCanvasPairingScreen();
-        if (miniCtx) miniCtx.drawImage(canvas, 0, 0, 76, 76);
+        mirrorMiniFace();
+        requestAnimationFrame(renderEyes);
+        return;
+      }
+
+      if (state.showSpotify || (state.spotifyUntilMs && performance.now() < state.spotifyUntilMs)) {
+        drawSpotifyNowPlaying();
+        mirrorMiniFace();
+        requestAnimationFrame(renderEyes);
+        return;
+      }
+
+      if (state.showClock || (state.clockUntilMs && performance.now() < state.clockUntilMs)) {
+        if (!state.wsConnected || !state.clockText) {
+          state.clockText = formatClock12();
+        }
+        drawDigitalClock();
+        mirrorMiniFace();
         requestAnimationFrame(renderEyes);
         return;
       }
@@ -803,62 +2001,80 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
         ctx.shadowBlur = 0;
         drawBatteryHud();
-        if (miniCtx) miniCtx.drawImage(canvas, 0, 0, 76, 76);
+        mirrorMiniFace();
         requestAnimationFrame(renderEyes);
         return;
       }
 
-      // EMOTION 5: SCARED (CLIFF DETECTED) -> Anime "> <" terrified wincing eyes
+      // EMOTION 5: SCARED (CLIFF DETECTED) -> clean anime "> <" (same size, no tip blobs)
       if (state.emotion === 5) {
         const jitterX = (state.tick % 2 === 0 ? -2.5 : 2.5);
         const jitterY = (state.tick % 3 === 0 ? -2 : 2);
+        const w = 11;
 
-        ctx.strokeStyle = '#00f2fe';
+        const strokeSeg = (x0, y0, x1, y1, cap0, cap1) => {
+          const dx = x1 - x0, dy = y1 - y0;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = (-dy / len) * (w * 0.5);
+          const ny = (dx / len) * (w * 0.5);
+          ctx.beginPath();
+          ctx.moveTo(x0 + nx, y0 + ny);
+          ctx.lineTo(x0 - nx, y0 - ny);
+          ctx.lineTo(x1 - nx, y1 - ny);
+          ctx.lineTo(x1 + nx, y1 + ny);
+          ctx.closePath();
+          ctx.fill();
+          const r = w * 0.5;
+          if (cap0) { ctx.beginPath(); ctx.arc(x0, y0, r, 0, Math.PI * 2); ctx.fill(); }
+          if (cap1) { ctx.beginPath(); ctx.arc(x1, y1, r, 0, Math.PI * 2); ctx.fill(); }
+        };
+
+        ctx.fillStyle = '#00f2fe';
         ctx.shadowColor = '#00f2fe';
-        ctx.shadowBlur = 14;
-        ctx.lineWidth = 11;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+        ctx.shadowBlur = 10;
 
-        // Left eye chevron: > (Apex pointing right/inward)
-        ctx.beginPath();
-        ctx.moveTo(46 + jitterX, 94 + jitterY);
-        ctx.lineTo(92 + jitterX, 120 + jitterY);
-        ctx.lineTo(46 + jitterX, 146 + jitterY);
-        ctx.stroke();
+        const lx0 = 46 + jitterX, ly0 = 94 + jitterY;
+        const lxt = 92 + jitterX, lyt = 120 + jitterY;
+        const lx1 = 46 + jitterX, ly1 = 146 + jitterY;
+        strokeSeg(lx0, ly0, lxt, lyt, true, false);
+        strokeSeg(lxt, lyt, lx1, ly1, false, true);
+        ctx.beginPath(); ctx.arc(lxt, lyt, w * 0.5, 0, Math.PI * 2); ctx.fill();
 
-        // Right eye chevron: < (Apex pointing left/inward)
-        ctx.beginPath();
-        ctx.moveTo(194 - jitterX, 94 - jitterY);
-        ctx.lineTo(148 - jitterX, 120 - jitterY);
-        ctx.lineTo(194 - jitterX, 146 - jitterY);
-        ctx.stroke();
+        const rx0 = 194 - jitterX, ry0 = 94 - jitterY;
+        const rxt = 148 - jitterX, ryt = 120 - jitterY;
+        const rx1 = 194 - jitterX, ry1 = 146 - jitterY;
+        strokeSeg(rx0, ry0, rxt, ryt, true, false);
+        strokeSeg(rxt, ryt, rx1, ry1, false, true);
+        ctx.beginPath(); ctx.arc(rxt, ryt, w * 0.5, 0, Math.PI * 2); ctx.fill();
 
         ctx.shadowBlur = 0;
         drawBatteryHud();
-        if (miniCtx) miniCtx.drawImage(canvas, 0, 0, 76, 76);
+        mirrorMiniFace();
         requestAnimationFrame(renderEyes);
         return;
       }
 
-      // EMOTION 3: THINKING -> Alternating big/small eyes looking above, switching periodically, NO eyebrows
+      // EMOTION 3: THINKING -> Big eye leads toward head pan; faster center swap; still blinks
       if (state.emotion === 3) {
-        const isBlinking = (state.tick % 130) < 5;
+        const isBlinking = (state.tick % 85) < 5;
         const breathOffset = Math.sin(state.tick * 0.05) * 2;
-        // Switch which eye is raised and looking above every ~2.6s (160 ticks @ 60FPS)
-        const switchPhase = Math.floor(state.tick / 160) % 2 === 0;
+        let lookX = ((state.pan - 90) * 0.55) + (state.joyX * 0.12);
+        lookX = Math.max(-36, Math.min(36, lookX));
+        // Faster big/small swap when centered (~1.5s @ 60FPS)
+        const switchPhase = Math.floor(state.tick / 90) % 2 === 0;
+        let leftBig;
+        if (lookX <= -5) leftBig = true;
+        else if (lookX >= 5) leftBig = false;
+        else leftBig = !switchPhase;
 
-        // Big raised eye (looking above: y: 72, h: 62), Small narrowed eye (y: 94, h: 36)
-        const leftH = isBlinking ? 6 : (switchPhase ? 36 : 62);
-        const leftY = isBlinking ? 122 : ((switchPhase ? 94 : 72) + breathOffset);
-        const leftRadius = isBlinking ? 3 : (switchPhase ? 12 : 16);
-
-        const rightH = isBlinking ? 6 : (switchPhase ? 62 : 36);
-        const rightY = isBlinking ? 122 : ((switchPhase ? 72 : 94) + breathOffset);
-        const rightRadius = isBlinking ? 3 : (switchPhase ? 16 : 12);
-
-        const leftX = 38;
-        const rightX = 138;
+        const leftH = isBlinking ? 6 : (leftBig ? 62 : 36);
+        const leftY = isBlinking ? 122 : ((leftBig ? 72 : 94) + breathOffset);
+        const leftRadius = isBlinking ? 3 : (leftBig ? 16 : 12);
+        const rightH = isBlinking ? 6 : (leftBig ? 36 : 62);
+        const rightY = isBlinking ? 122 : ((leftBig ? 94 : 72) + breathOffset);
+        const rightRadius = isBlinking ? 3 : (leftBig ? 12 : 16);
+        const leftX = 38 + lookX;
+        const rightX = 138 + lookX;
 
         ctx.fillStyle = '#fbbf24';
         ctx.shadowColor = '#fbbf24';
@@ -871,45 +2087,44 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
         ctx.shadowBlur = 0;
         drawBatteryHud();
-        if (miniCtx) miniCtx.drawImage(canvas, 0, 0, 76, 76);
+        mirrorMiniFace();
         requestAnimationFrame(renderEyes);
         return;
       }
 
       // STANDARD EMOTIONS (0:IDLE, 1:HAPPY, 2:ANGRY, 4:SLEEP)
       // Horizontal tracking with Pan and JoyX. Vertical has gentle breathing only.
-      const lookX = ((state.pan - 90) * 0.25) + (state.joyX * 0.12);
+      const lookX = Math.max(-36, Math.min(36, ((state.pan - 90) * 0.55) + (state.joyX * 0.12)));
       const breathOffset = state.emotion === 4 ? Math.sin(state.tick * 0.05) * 2.5 : Math.sin(state.tick * 0.08) * 4;
-      const isBlinking = (state.tick % 130) < 5;
+      const isBlinking = (state.tick % 85) < 5;
 
       const leftX = 38 + lookX;
       const rightX = 138 + lookX;
 
-      // 1. HAPPY (^ ^) -> Clean curved glowing arches, zero black cutout residue
+      // 1. HAPPY (^ ^) -> Neon arcs spanning full 64px idle-eye width
       if (state.emotion === 1) {
-        ctx.strokeStyle = '#34d399';
-        ctx.shadowColor = '#34d399';
-        ctx.shadowBlur = 14;
-        ctx.lineWidth = isBlinking ? 6 : 13;
+        ctx.strokeStyle = '#00ff55';
+        ctx.shadowColor = '#00ff55';
+        ctx.shadowBlur = 16;
+        ctx.lineWidth = isBlinking ? 6 : 10;
         ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
 
-        const archY = isBlinking ? 122 + breathOffset : 128 + breathOffset;
+        const archY = isBlinking ? 122 + breathOffset : 124 + breathOffset;
         if (isBlinking) {
           ctx.beginPath();
-          ctx.moveTo(leftX + 4, archY);
-          ctx.lineTo(leftX + 60, archY);
-          ctx.moveTo(rightX + 4, archY);
-          ctx.lineTo(rightX + 60, archY);
+          ctx.moveTo(leftX, archY);
+          ctx.lineTo(leftX + 64, archY);
+          ctx.moveTo(rightX, archY);
+          ctx.lineTo(rightX + 64, archY);
           ctx.stroke();
         } else {
-          // Left eye arch ^
+          const cy = archY + 10;
           ctx.beginPath();
-          ctx.arc(leftX + 32, archY, 28, Math.PI * 1.08, Math.PI * 1.92);
+          ctx.arc(leftX + 32, cy, 34, Math.PI * 1.08, Math.PI * 1.92);
           ctx.stroke();
-
-          // Right eye arch ^
           ctx.beginPath();
-          ctx.arc(rightX + 32, archY, 28, Math.PI * 1.08, Math.PI * 1.92);
+          ctx.arc(rightX + 32, cy, 34, Math.PI * 1.08, Math.PI * 1.92);
           ctx.stroke();
         }
         ctx.shadowBlur = 0;
@@ -993,9 +2208,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       drawBatteryHud();
 
       // Mirror onto mini display
-      if (miniCtx) {
-        miniCtx.drawImage(canvas, 0, 0, 76, 76);
-      }
+      mirrorMiniFace();
 
       requestAnimationFrame(renderEyes);
     }
@@ -1005,6 +2218,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     // TELEMETRY & LOGGING
     // -------------------------------------------------------------------------
     function logEvent(msg, colorClass = 'text-zinc-300') {
+      // Control tab log removed; remaining .event-log-box panels (e.g. Face) still update.
       const logBoxes = document.querySelectorAll('.event-log-box');
       if (!logBoxes || logBoxes.length === 0) return;
       const time = new Date().toTimeString().split(' ')[0];
@@ -1020,144 +2234,211 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       });
     }
 
-    logEvent(`Mobile Console ready &bull; Model: ${state.modelVersion} &bull; Firmware: ${state.firmwareVersion}`, 'text-cyan-400 font-semibold');
-
     // -------------------------------------------------------------------------
     // SENSOR TELEMETRY & RESET HANDLERS
     // -------------------------------------------------------------------------
-    const tofSlider = document.getElementById('tofSimSlider');
-    const tofValText = document.getElementById('tofValueText');
-    const tofMeterBar = document.getElementById('tofMeterBar');
-    const tofStatusPill = document.getElementById('tofStatusPill');
-
-    const usonicSlider = document.getElementById('usonicSimSlider');
     const usonicValText = document.getElementById('usonicValueText');
-    const usonicMeterBar = document.getElementById('usonicMeterBar');
-    const usonicStatusPill = document.getElementById('usonicStatusPill');
 
-    function updateTofTelemetry(mm) {
-      state.tofMm = mm;
-      if (tofSlider) tofSlider.value = mm;
-      if (tofValText) {
-        tofValText.textContent = `${mm} mm`;
-        tofValText.className = mm < 120 ? 'text-rose-400 font-bold text-base mono animate-pulse' : 'text-cyan-400 font-bold text-base mono';
-      }
-    }
+    function updateTofTelemetry(_mm) {}
 
     function updateUsonicTelemetry(mm) {
-      state.usonicMm = mm;
-      if (usonicSlider) usonicSlider.value = mm;
+      const n = Math.max(0, mm | 0);
+      state.usonicMm = n;
       if (usonicValText) {
-        usonicValText.textContent = `${mm} mm`;
-        usonicValText.className = mm < 120 ? 'text-rose-400 font-bold text-base mono animate-pulse' : 'text-cyan-400 font-bold text-base mono';
+        usonicValText.textContent = `${n} mm`;
+        usonicValText.className = n < 80
+          ? 'text-[12px] mono text-rose-400 font-bold animate-pulse'
+          : 'text-[12px] mono text-cyan-400 font-bold';
       }
     }
 
-    tofSlider.addEventListener('input', (e) => updateTofTelemetry(parseInt(e.target.value, 10)));
-    usonicSlider.addEventListener('input', (e) => updateUsonicTelemetry(parseInt(e.target.value, 10)));
-
-    // Functional Reset Buttons for Sensor values
-    document.getElementById('tofResetBtn')?.addEventListener('click', () => {
-      updateTofTelemetry(420);
-      logEvent('Head Laser ToF distance reset to default (420 mm)', 'text-cyan-300');
-    });
-
-    document.getElementById('usonicResetBtn')?.addEventListener('click', () => {
-      updateUsonicTelemetry(380);
-      logEvent('Body Ultrasonic distance reset to default (380 mm)', 'text-cyan-300');
-    });
-
-    function updateCliffTelemetry(side, isDrop) {
-      const badge = document.getElementById(side === 'left' ? 'cliffLeftBadge' : 'cliffRightBadge');
-      if (!badge) return;
-      if (isDrop) {
-        badge.textContent = 'DROP DETECTED';
-        badge.className = 'px-2 py-0.5 rounded text-[10px] mono bg-rose-500/25 text-rose-300 font-bold border border-rose-500/40 animate-pulse text-center';
-      } else {
-        badge.textContent = 'SURFACE OK';
-        badge.className = 'px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/20 text-emerald-300 font-semibold text-center border border-emerald-500/30';
-      }
+    function setCliffLive(valueEl, mm) {
+      if (!valueEl) return;
+      const n = Math.max(0, mm | 0);
+      valueEl.textContent = `${n} mm`;
+      valueEl.className = n > 320
+        ? 'text-[12px] mono text-rose-400 font-bold animate-pulse'
+        : 'text-[12px] mono text-cyan-400 font-bold';
     }
 
-    function triggerCliff(side, isLeft) {
-      const prevEmo = state.emotion;
-      if (isLeft) state.cliffL = true; else state.cliffR = true;
-      updateCliffTelemetry(isLeft ? 'left' : 'right', true);
-      setActiveEmotion(5); // SCARED (> <)
-      logEvent(`Table drop detected on ${side} &bull; Emergency reverse active`, 'text-rose-400 font-bold');
-      setTimeout(() => {
-        if (isLeft) state.cliffL = false; else state.cliffR = false;
-        updateCliffTelemetry(isLeft ? 'left' : 'right', false);
-        setActiveEmotion(prevEmo === 5 ? 0 : prevEmo);
-        logEvent('Cliff safety recovery complete &bull; Surface clear', 'text-emerald-400 font-medium');
-      }, 1800);
+    function cliffMmFromPacket(mm, raw, tripped) {
+      if (mm !== undefined && mm !== null && mm !== '') return Math.max(0, mm | 0);
+      if (raw !== undefined && raw !== null) return Number(raw) ? 400 : 0;
+      return tripped ? 400 : 0;
     }
-    document.getElementById('cliffLeftBtn').addEventListener('click', () => triggerCliff('Front-Left', true));
-    document.getElementById('cliffRightBtn').addEventListener('click', () => triggerCliff('Front-Right', false));
+
+    function updateCliffTelemetry(frontMm, backMm) {
+             state.cliffR = (frontMm | 0) > 320;
+       state.cliffL = (backMm | 0) > 320;
+      setCliffLive(document.getElementById('cliffFrontValue'), frontMm);
+      setCliffLive(document.getElementById('cliffBackValue'), backMm);
+    }
+
+    updateCliffTelemetry(0, 0);
 
     // -------------------------------------------------------------------------
     // WEBSOCKET TELEMETRY
     // -------------------------------------------------------------------------
     let ws = null;
+    function setWsUiConnected(connected) {
+      const modeClass = connected
+        ? 'px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5 font-semibold'
+        : 'px-2 py-0.5 rounded text-[10px] mono bg-rose-500/15 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 font-semibold';
+      const dotClass = connected ? 'h-1.5 w-1.5 rounded-full bg-emerald-400' : 'h-1.5 w-1.5 rounded-full bg-rose-400';
+      const label = connected ? 'Bot Connected' : 'Bot Offline';
+      ['wsModeText', 'controlWsModeText'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = label;
+      });
+      ['wsStatusBadge', 'controlWsStatusBadge'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.className = modeClass;
+      });
+      ['wsStatusDot', 'controlWsStatusDot'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.className = dotClass;
+      });
+    }
+
     function connectWebSocket() {
-      const host = window.location.host || 'penbot.local';
-      ws = new WebSocket(`ws://${host}/ws`);
+      const host = getRobotHost();
+      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      try { if (ws) { ws.onclose = null; ws.close(); } } catch (e) {}
+      try {
+        ws = new WebSocket(`${proto}://${host}/ws`);
+      } catch (err) {
+        state.wsConnected = false;
+        setWsUiConnected(false);
+        setTimeout(connectWebSocket, 3000);
+        return;
+      }
 
       ws.onopen = () => {
         state.wsConnected = true;
-        const wsMode = document.getElementById('wsModeText');
-        if (wsMode) wsMode.textContent = 'CONNECTED';
-        const wsBadge = document.getElementById('wsStatusBadge');
-        if (wsBadge) wsBadge.className = 'px-2 py-0.5 rounded text-[10px] mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5 font-semibold';
-        const wsDot = document.getElementById('wsStatusDot');
-        if (wsDot) wsDot.className = 'h-1.5 w-1.5 rounded-full bg-emerald-400';
-        logEvent('WebSocket link established with ESP32-S3', 'text-emerald-400 font-bold');
+        setWsUiConnected(true);
+        logEvent('Linked to PenBot', 'text-emerald-400 font-bold');
+        if (typeof refreshAiProviderStatus === 'function')
+          // Do not push AI config on every refresh — SoftAP+STA load drops house Wi-Fi.
+          if (typeof refreshAiProviderStatus === 'function') refreshAiProviderStatus();
+      };
+
+      ws.onerror = () => {
+        state.wsConnected = false;
+        setWsUiConnected(false);
+        updateWifiUi({
+          connected: false,
+          ip: '192.168.4.1',
+          internetChecked: false,
+          internet: false,
+          apInternetShared: false
+        });
       };
 
       ws.onclose = () => {
         state.wsConnected = false;
-        const wsMode = document.getElementById('wsModeText');
-        if (wsMode) wsMode.textContent = 'DISCONNECTED';
-        const wsBadge = document.getElementById('wsStatusBadge');
-        if (wsBadge) wsBadge.className = 'px-2 py-0.5 rounded text-[10px] mono bg-rose-500/15 text-rose-300 border border-rose-500/30 flex items-center gap-1.5 font-semibold';
-        const wsDot = document.getElementById('wsStatusDot');
-        if (wsDot) wsDot.className = 'h-1.5 w-1.5 rounded-full bg-rose-400';
-        setTimeout(connectWebSocket, 3000);
+        setWsUiConnected(false);
+        updateWifiUi({
+          connected: false,
+          ip: '192.168.4.1',
+          internetChecked: false,
+          internet: false,
+          apInternetShared: false
+        });
+        setTimeout(connectWebSocket, 2000);
       };
 
       ws.onmessage = (e) => {
         try {
           const data = JSON.parse(e.data);
-          if (data.battery !== undefined) {
-            state.battery = data.battery;
-            const bTxt = document.getElementById('headerBatteryText');
-            if (bTxt) bTxt.textContent = `${data.battery}%`;
+          if (data.wifiConnected !== undefined) {
+            updateWifiUi({
+              connected: data.wifiConnected,
+              routerConnected: data.wifiRouterConnected,
+              ssid: data.wifiSsid,
+              savedSsid: data.wifiSavedSsid,
+              ip: data.wifiIp,
+              internetChecked: data.wifiInternetChecked,
+              internet: data.wifiInternet,
+              apInternetShared: data.wifiApInternetShared
+            });
           }
-          if (data.tof !== undefined) updateTofTelemetry(data.tof);
           if (data.usonic !== undefined) updateUsonicTelemetry(data.usonic);
-          if (data.cliffL !== undefined) updateCliffTelemetry('left', data.cliffL);
-          if (data.cliffR !== undefined) updateCliffTelemetry('right', data.cliffR);
-          if (data.botName) applyBotName(data.botName);
+          if (data.cliffFrontMm !== undefined || data.cliffBackMm !== undefined ||
+              data.cliffFrontRaw !== undefined || data.cliffBackRaw !== undefined ||
+              data.cliffFront !== undefined || data.cliffBack !== undefined ||
+              data.cliffR !== undefined || data.cliffL !== undefined) {
+            updateCliffTelemetry(
+              cliffMmFromPacket(data.cliffFrontMm, data.cliffFrontRaw,
+                data.cliffFront !== undefined ? data.cliffFront : data.cliffR),
+              cliffMmFromPacket(data.cliffBackMm, data.cliffBackRaw,
+                data.cliffBack !== undefined ? data.cliffBack : data.cliffL)
+            );
+          }
+          if (data.voicePhase) setVoicePhase(data.voicePhase);
+          updateAiLiveStatus(data);
+          if (data.botName) applyBotName();
+          if (data.showClock !== undefined) {
+            state.showClock = !!data.showClock;
+            if (state.showClock) state.clockUntilMs = performance.now() + 5000;
+          }
+          if (data.clockText !== undefined) state.clockText = data.clockText;
+          if (data.showSpotify !== undefined) {
+            state.showSpotify = !!data.showSpotify;
+            if (state.showSpotify) state.spotifyUntilMs = performance.now() + 12000;
+          }
+          if (data.spotifyTitle !== undefined) state.spotifyTitle = data.spotifyTitle || '';
+          if (data.spotifyArtist !== undefined) state.spotifyArtist = data.spotifyArtist || '';
+          if (data.region !== undefined && data.region) {
+            state.region = data.region;
+            localStorage.setItem('penbot_region', state.region);
+          }
+          if (data.timezone !== undefined && data.timezone) {
+            state.timezone = data.timezone;
+            localStorage.setItem('penbot_timezone', state.timezone);
+            const match = TIMEZONE_OPTIONS.find((z) => z.timezone === data.timezone || z.region === data.region);
+            if (match) {
+              state.timeIana = match.iana;
+              localStorage.setItem('penbot_time_iana', match.iana);
+            }
+            if (typeof applyTimezoneUi === 'function') applyTimezoneUi();
+          }
         } catch(err) {}
       };
     }
 
     connectWebSocket();
 
-    function sendRobotCommand() {
-      if (state.wsConnected && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({
-          cmd: 'drive',
-          left: state.leftSpeed,
-          right: state.rightSpeed,
-          pan: state.pan,
-          emotion: state.emotion,
-          showPairingQr: state.showPairingQr
-        }));
+    let lastDriveSentAt = 0;
+    let lastDriveJson = '';
+    let driveKeepalive = null;
+
+    function sendRobotCommand(force) {
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) return;
+      const payload = {
+        left: state.leftSpeed,
+        right: state.rightSpeed,
+        joyX: state.joyX,
+        joyY: state.joyY,
+        pan: state.pan,
+        emotion: state.emotion,
+        showPairingQr: state.showPairingQr
+      };
+      const json = JSON.stringify(payload);
+      const now = Date.now();
+      const moving = state.leftSpeed !== 0 || state.rightSpeed !== 0;
+      if (!force && json === lastDriveJson && now - lastDriveSentAt < (moving ? 20 : 180)) return;
+      lastDriveJson = json;
+      lastDriveSentAt = now;
+      ws.send(json);
+      if (moving) {
+        if (!driveKeepalive) {
+          driveKeepalive = setInterval(() => sendRobotCommand(true), 80);
+        }
+      } else if (driveKeepalive) {
+        clearInterval(driveKeepalive);
+        driveKeepalive = null;
       }
     }
-
-    setInterval(sendRobotCommand, 50);
 
     // -------------------------------------------------------------------------
     // EMOTION & QR SCREEN CONTROLLER
@@ -1255,21 +2536,6 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       });
     });
 
-    let touchHappyTimeout = null;
-    const triggerTouch = () => {
-      setActiveEmotion(1);
-      logEvent('Touch sensor triggered -> Emotion: HAPPY (^ ^)', 'text-amber-300 font-semibold');
-      if (touchHappyTimeout) clearTimeout(touchHappyTimeout);
-      touchHappyTimeout = setTimeout(() => {
-        if (state.emotion === 1) {
-          setActiveEmotion(0);
-          logEvent('Touch timeout -> Emotion reverted to IDLE', 'text-cyan-300');
-        }
-      }, 2500);
-    };
-    document.getElementById('quickTouchBtn')?.addEventListener('click', triggerTouch);
-    document.getElementById('touchSimBtn2')?.addEventListener('click', triggerTouch);
-
     function toggleScreenQr() {
       state.showPairingQr = !state.showPairingQr;
       updateQrButtonStates();
@@ -1283,71 +2549,251 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
     document.getElementById('toggleScreenQrBtn2')?.addEventListener('click', toggleScreenQr);
 
-    // -------------------------------------------------------------------------
-    // THUMB JOYSTICK
-    // -------------------------------------------------------------------------
-    const joyZone = document.getElementById('joystickZone');
-    const joyKnob = document.getElementById('joystickKnob');
-    let isDraggingJoy = false;
-    const maxRadius = 75;
+    const faceTouchBtn = document.getElementById('faceTouchBtn');
+    function pressFaceTouch(pressed) {
+      faceTouchBtn?.classList.toggle('is-pressed', !!pressed);
+    }
+    function triggerFaceTouch() {
+      setActiveEmotion(1); // brass-head touch → HAPPY
+      logEvent('Touch → HAPPY', 'text-emerald-300 font-semibold');
+    }
+    if (faceTouchBtn) {
+      faceTouchBtn.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        pressFaceTouch(true);
+        triggerFaceTouch();
+      });
+      faceTouchBtn.addEventListener('pointerup', () => pressFaceTouch(false));
+      faceTouchBtn.addEventListener('pointercancel', () => pressFaceTouch(false));
+      faceTouchBtn.addEventListener('pointerleave', () => pressFaceTouch(false));
+      faceTouchBtn.addEventListener('click', (ev) => {
+        // pointerdown already fired on touch devices; keep click for keyboard/a11y
+        if (ev.detail === 0) triggerFaceTouch();
+      });
+    }
 
-    function handleJoyMove(clientX, clientY) {
-      if (!isDraggingJoy) return;
-      const rect = joyZone.getBoundingClientRect();
-      const centerX = rect.left + rect.width / 2;
-      const centerY = rect.top + rect.height / 2;
-      let dx = clientX - centerX;
-      let dy = clientY - centerY;
-      const distance = Math.hypot(dx, dy);
-
-      if (distance > maxRadius) {
-        const angle = Math.atan2(dy, dx);
-        dx = Math.cos(angle) * maxRadius;
-        dy = Math.sin(angle) * maxRadius;
+    function setVoicePhase(phase) {
+      const btn = document.getElementById('voiceTestBtn');
+      if (!btn) return;
+      if (phase === 'record' || phase === 'listen') {
+        btn.textContent = 'Listening…';
+        btn.disabled = true;
+      } else if (phase === 'play') {
+        btn.textContent = 'Playing…';
+        btn.disabled = true;
+      } else if (phase === 'error') {
+        btn.textContent = 'Talk';
+        btn.disabled = false;
+        logEvent('Talk failed — use Chrome/Edge and allow mic', 'text-rose-300');
+      } else {
+        btn.textContent = 'Talk';
+        btn.disabled = false;
       }
-
-      joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
-
-      const normX = Math.round((dx / maxRadius) * 100);
-      const normY = Math.round((-dy / maxRadius) * 100);
-      state.joyX = normX;
-      state.joyY = normY;
-      document.getElementById('joyTelemetry').textContent = `X: ${normX} | Y: ${normY}`;
-
-      // Differential kinematics
-      let left = normY + normX * 0.6;
-      let right = normY - normX * 0.6;
-      state.leftSpeed = Math.round(Math.max(-100, Math.min(100, left)));
-      state.rightSpeed = Math.round(Math.max(-100, Math.min(100, right)));
-      sendRobotCommand();
     }
 
-    function resetJoystick() {
-      isDraggingJoy = false;
-      joyKnob.style.transform = 'translate(0px, 0px)';
-      state.joyX = 0;
-      state.joyY = 0;
-      state.leftSpeed = 0;
-      state.rightSpeed = 0;
-      document.getElementById('joyTelemetry').textContent = 'X: 0 | Y: 0';
-      sendRobotCommand();
+    function withWakeName(text) {
+      const raw = (text || '').trim();
+      if (!raw) return '';
+      const name = (state.botName || 'CHUWI').trim() || 'CHUWI';
+      const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp('\\b' + esc + '\\b', 'i').test(raw)) return raw.slice(0, 110);
+      return (name + ' ' + raw).slice(0, 110);
     }
 
-    joyZone.addEventListener('pointerdown', (e) => {
-      isDraggingJoy = true;
-      handleJoyMove(e.clientX, e.clientY);
+    function sendHeardToRobot(text) {
+      const phrase = withWakeName(text);
+      if (!phrase) return false;
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
+        logEvent('Robot link needed for Talk/Send', 'text-rose-300');
+        return false;
+      }
+      ws.send(JSON.stringify({ heard: phrase }));
+      logEvent('Sent: ' + phrase, 'text-fuchsia-300 font-semibold');
+      return true;
+    }
+
+    let talkRec = null;
+    function startPhoneTalk() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) {
+        logEvent('Web Speech needs Chrome/Edge — type a command below', 'text-amber-300');
+        document.getElementById('heardTextInput')?.focus();
+        return;
+      }
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
+        logEvent('Talk needs the robot link', 'text-rose-300');
+        return;
+      }
+      if (talkRec) {
+        try { talkRec.abort(); } catch (_) {}
+        talkRec = null;
+      }
+      const rec = new SR();
+      talkRec = rec;
+      rec.lang = 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setVoicePhase('listen');
+      rec.onresult = (ev) => {
+        const text = (ev.results?.[0]?.[0]?.transcript || '').trim();
+        setVoicePhase('idle');
+        talkRec = null;
+        if (!text) {
+          logEvent('Heard nothing — try again', 'text-amber-300');
+          return;
+        }
+        sendHeardToRobot(text);
+      };
+      rec.onerror = () => {
+        setVoicePhase('error');
+        talkRec = null;
+      };
+      rec.onend = () => {
+        if (talkRec === rec) {
+          setVoicePhase('idle');
+          talkRec = null;
+        }
+      };
+      try {
+        rec.start();
+        logEvent('Phone listening… say wake name + time / move / chat', 'text-fuchsia-300 font-semibold');
+      } catch (_) {
+        setVoicePhase('error');
+        talkRec = null;
+      }
+    }
+
+    document.getElementById('voiceTestBtn')?.addEventListener('click', startPhoneTalk);
+
+    document.getElementById('heardSendBtn')?.addEventListener('click', () => {
+      const input = document.getElementById('heardTextInput');
+      if (!input) return;
+      if (sendHeardToRobot(input.value)) input.value = '';
     });
-    joyZone.addEventListener('pointermove', (e) => handleJoyMove(e.clientX, e.clientY));
-    joyZone.addEventListener('pointerup', resetJoystick);
-    joyZone.addEventListener('pointercancel', resetJoystick);
+    document.getElementById('heardTextInput')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      e.preventDefault();
+      document.getElementById('heardSendBtn')?.click();
+    });
 
-    document.getElementById('emergencyStopBtn')?.addEventListener('click', resetJoystick);
+    function sendSpeakTestToRobot(text) {
+      const phrase = (text || '').trim();
+      if (!phrase) return false;
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
+        logEvent('Robot link needed for Speak', 'text-rose-300');
+        return false;
+      }
+      ws.send(JSON.stringify({ say: phrase.slice(0, 160) }));
+      logEvent('Speak test: ' + phrase, 'text-cyan-300 font-semibold');
+      return true;
+    }
+    document.getElementById('speakTestBtn')?.addEventListener('click', () => {
+      const input = document.getElementById('speakTestInput');
+      if (!input) return;
+      if (sendSpeakTestToRobot(input.value)) input.value = '';
+    });
+    document.getElementById('speakTestInput')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      e.preventDefault();
+      document.getElementById('speakTestBtn')?.click();
+    });
 
-    // Neck Pan
+    // -------------------------------------------------------------------------
+    // PEDALS — Drive FWD/REV (both wheels) · Rotate LEFT/RIGHT (opposite wheels)
+    // -------------------------------------------------------------------------
+    const PEDAL_SPEED = 72;
+    const pedalHeld = { fwd: false, rev: false, left: false, right: false };
+
+    function clamp100(v) {
+      return Math.max(-100, Math.min(100, Math.round(v)));
+    }
+
+    function syncPedalSpeeds() {
+      const drive = pedalHeld.fwd && !pedalHeld.rev ? PEDAL_SPEED
+        : (pedalHeld.rev && !pedalHeld.fwd ? -PEDAL_SPEED : 0);
+      const turn = pedalHeld.right && !pedalHeld.left ? PEDAL_SPEED
+        : (pedalHeld.left && !pedalHeld.right ? -PEDAL_SPEED : 0);
+      if (drive !== 0) {
+        state.joyY = drive;
+        state.joyX = 0;
+        state.leftSpeed = drive;
+        state.rightSpeed = drive;
+      } else if (turn !== 0) {
+        state.joyY = 0;
+        state.joyX = turn;
+        state.leftSpeed = turn;
+        state.rightSpeed = -turn;
+      } else {
+        state.joyY = 0;
+        state.joyX = 0;
+        state.leftSpeed = 0;
+        state.rightSpeed = 0;
+      }
+      const lv = document.getElementById('leftStickVal');
+      const rv = document.getElementById('rightStickVal');
+      if (lv) lv.textContent = String(state.joyY);
+      if (rv) rv.textContent = String(state.joyX);
+      sendRobotCommand(true);
+    }
+
+    function setPedalHeld(key, down) {
+      pedalHeld[key] = !!down;
+      const id = { fwd: 'pedalFwd', rev: 'pedalRev', left: 'pedalLeft', right: 'pedalRight' }[key];
+      document.getElementById(id)?.classList.toggle('is-active', !!down);
+      syncPedalSpeeds();
+    }
+
+    function clearAllPedals() {
+      ['fwd', 'rev', 'left', 'right'].forEach((k) => {
+        pedalHeld[k] = false;
+        const id = { fwd: 'pedalFwd', rev: 'pedalRev', left: 'pedalLeft', right: 'pedalRight' }[k];
+        document.getElementById(id)?.classList.remove('is-active');
+      });
+      syncPedalSpeeds();
+    }
+
+    function bindPedal(id, key) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const down = (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { el.setPointerCapture(e.pointerId); } catch (err) {}
+        setPedalHeld(key, true);
+      };
+      const up = (e) => {
+        e.preventDefault();
+        try { el.releasePointerCapture(e.pointerId); } catch (err) {}
+        setPedalHeld(key, false);
+      };
+      el.addEventListener('pointerdown', down);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+      el.addEventListener('lostpointercapture', () => setPedalHeld(key, false));
+    }
+
+    bindPedal('pedalFwd', 'fwd');
+    bindPedal('pedalRev', 'rev');
+    bindPedal('pedalLeft', 'left');
+    bindPedal('pedalRight', 'right');
+    window.addEventListener('blur', clearAllPedals);
+
+    document.getElementById('emergencyStopBtn')?.addEventListener('click', () => {
+      clearAllPedals();
+      logEvent('Both wheels stopped', 'text-rose-300 font-semibold');
+    });
+
+    // Neck Pan — 135° left, 65° right (−25 from center)
     const panSlider = document.getElementById('panSlider');
     const panVal = document.getElementById('panVal');
+    const PAN_MIN = 65;
+    const PAN_MAX = 135;
     panSlider.addEventListener('input', (e) => {
-      state.pan = parseInt(e.target.value, 10);
+      let pan = parseInt(e.target.value, 10);
+      if (pan < PAN_MIN) pan = PAN_MIN;
+      if (pan > PAN_MAX) pan = PAN_MAX;
+      state.pan = pan;
       panVal.textContent = `${state.pan}°`;
       sendRobotCommand();
     });
@@ -1362,23 +2808,66 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     // -------------------------------------------------------------------------
     // TAB NAVIGATION (Drive, Eyes, Connect, AI, System)
     // -------------------------------------------------------------------------
-    document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const targetTab = btn.dataset.tab;
-        document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
-        const panel = document.getElementById(`tab-${targetTab}`);
-        if (panel) panel.classList.remove('hidden');
+    const navMenuBtn = document.getElementById('navMenuBtn');
+    const navMenuPanel = document.getElementById('navMenuPanel');
 
-        document.querySelectorAll('.mobile-nav-btn').forEach(b => {
-          b.className = 'mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition';
-        });
-        btn.className = 'mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-cyan-400 transition';
-
-        if (targetTab === 'connect') {
-          renderDynamicQr();
-        }
+    function setActiveNavStyles(targetTab) {
+      document.querySelectorAll('.mobile-nav-btn').forEach(b => {
+        const active = b.dataset.tab === targetTab;
+        b.className = active
+          ? 'mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-cyan-400 transition'
+          : 'mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition';
       });
+      document.querySelectorAll('.nav-menu-item').forEach(b => {
+        const active = b.dataset.tab === targetTab;
+        b.className = active
+          ? 'nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-cyan-300 bg-cyan-500/10'
+          : 'nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5';
+      });
+    }
+
+    function requestAppFullscreen() {
+      document.body.classList.add('app-fullscreen');
+      const root = document.documentElement;
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      const req = root.requestFullscreen || root.webkitRequestFullscreen || root.msRequestFullscreen;
+      if (!req) return;
+      try {
+        const result = req.call(root);
+        if (result && typeof result.catch === 'function') result.catch(() => {});
+      } catch (err) {}
+    }
+
+    function switchMobileTab(targetTab) {
+      const enteringControl = targetTab === 'drive';
+      document.body.classList.add('app-fullscreen');
+      document.body.classList.toggle('control-landscape', enteringControl);
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      const panel = document.getElementById(`tab-${targetTab}`);
+      if (panel) panel.classList.remove('hidden');
+      setActiveNavStyles(targetTab);
+      if (navMenuPanel) navMenuPanel.classList.add('hidden');
+      if (!enteringControl) clearAllPedals();
+      requestAppFullscreen();
+      if (targetTab === 'connect') renderDynamicQr();
+    }
+
+    document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => switchMobileTab(btn.dataset.tab));
     });
+    document.querySelectorAll('.nav-menu-item').forEach(btn => {
+      btn.addEventListener('click', () => switchMobileTab(btn.dataset.tab));
+    });
+    navMenuBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navMenuPanel?.classList.toggle('hidden');
+    });
+    document.addEventListener('click', (e) => {
+      if (!navMenuPanel || navMenuPanel.classList.contains('hidden')) return;
+      if (navMenuPanel.contains(e.target) || navMenuBtn?.contains(e.target)) return;
+      navMenuPanel.classList.add('hidden');
+    });
+    setActiveNavStyles('eyes');
 
     // -------------------------------------------------------------------------
     // WI-FI SCANNER (Functional with live simulation fallback)
@@ -1396,92 +2885,221 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       logEvent('Scanning for nearby Wi-Fi access points...', 'text-cyan-300');
 
       let networks = [];
-      const host = window.location.host || 'penbot.local';
-      const fetchUrl = (window.location.protocol.startsWith('http') && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')
+      let scanFailed = false;
+      let scanComplete = false;
+      let scanError = '';
+      const host = getRobotHost();
+      const fetchUrl = (window.location.protocol.startsWith('http') && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname))
         ? '/api/wifi/scan'
         : `http://${host}/api/wifi/scan`;
 
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 12000);
-        const res = await fetch(fetchUrl, { signal: controller.signal });
-        clearTimeout(timeoutId);
-        if (res.ok) {
+        const deadline = Date.now() + 45000;
+        let scanStarted = false;
+        while (Date.now() < deadline) {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 3000);
+          let res;
+          try {
+            const requestUrl = scanStarted ? `${fetchUrl}?poll=1` : fetchUrl;
+            res = await fetch(requestUrl, { cache: 'no-store', signal: controller.signal });
+          } finally {
+            clearTimeout(timeoutId);
+          }
+          if (res.status === 202) {
+            scanStarted = true;
+            const progress = await res.json().catch(() => ({}));
+            scannedNetworksList.innerHTML = progress.waitingForWifi
+              ? '<div class="text-cyan-400 text-center py-8 animate-pulse font-semibold">Waiting for the saved Wi-Fi join attempt to finish before scanning...</div>'
+              : '<div class="text-cyan-400 text-center py-8 animate-pulse font-semibold">Scanning 2.4GHz channels...</div>';
+            await new Promise(resolve => setTimeout(resolve, 400));
+            continue;
+          }
+          if (!res.ok) {
+            scanFailed = true;
+            const errorData = await res.json().catch(() => ({}));
+            scanError = errorData.error || `HTTP ${res.status}`;
+            logEvent(`Wi-Fi scan failed: ${scanError}`, 'text-rose-400');
+            break;
+          }
           const data = await res.json();
           if (Array.isArray(data)) {
+            scanComplete = true;
             networks = data.filter(n => n && n.ssid && n.ssid.trim().length > 0);
             networks.sort((a, b) => (b.rssi || -100) - (a.rssi || -100));
           }
-        } else {
-          logEvent(`Wi-Fi scan failed: HTTP ${res.status}`, 'text-rose-400');
+          break;
+        }
+        if (!scanFailed && !scanComplete && Date.now() >= deadline) {
+          scanFailed = true;
+          scanError = 'Timed out waiting for the saved Wi-Fi join or scan.';
+          logEvent(`Wi-Fi scan timed out. ${scanError}`, 'text-amber-300');
         }
       } catch(e) {
+        scanFailed = true;
+        scanError = e.message;
         logEvent(`Wi-Fi scan request error: ${e.message}`, 'text-rose-400');
       }
 
       scanWifiSpinner.className = 'hidden';
       scanWifiBtn.disabled = false;
-      scannedNetworksList.innerHTML = '';
-
+      if (scanComplete) renderScannedNetworks(networks);
+      else renderScannedNetworks();
+      if (scanFailed) {
+        const message = document.createElement('div');
+        message.className = 'text-rose-400 text-center py-2';
+        message.textContent = `Scan failed: ${scanError || 'unknown error'}`;
+        scannedNetworksList.prepend(message);
+      } else if (scanComplete && networks.every(n => n.saved)) {
+        const message = document.createElement('div');
+        message.className = 'text-amber-300 text-center py-2';
+        message.textContent = 'Scan complete; no other visible networks found.';
+        scannedNetworksList.appendChild(message);
+      }
       if (!networks || networks.length === 0) {
-        scannedNetworksList.innerHTML = '<div class="text-zinc-500 text-center py-6 text-xs mono">No Wi-Fi networks found. Try scanning again.</div>';
-        logEvent('No Wi-Fi networks found within range', 'text-amber-300');
+        if (!scanFailed) logEvent('No Wi-Fi networks found within range', 'text-amber-300');
         return;
       }
-
-      networks.forEach(net => {
-        const row = document.createElement('div');
-        row.className = 'flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-zinc-900/90 hover:bg-cyan-500/15 cursor-pointer border border-white/5 transition';
-        const lockText = net.secure ? 'SECURE' : 'OPEN';
-        const bars = net.rssi > -60 ? '||||' : (net.rssi > -75 ? '|||.' : '||..');
-        const barColor = net.rssi > -60 ? 'text-emerald-400' : (net.rssi > -75 ? 'text-amber-400' : 'text-rose-400');
-
-        row.innerHTML = `
-          <div class="flex items-center gap-2">
-            <span class="text-[9px] mono text-zinc-500">[${lockText}]</span>
-            <span class="font-medium text-zinc-100">${net.ssid}</span>
-          </div>
-          <span class="font-bold ${barColor}">${bars}</span>
-        `;
-
-        row.addEventListener('click', () => {
-          wifiSsidInput.value = net.ssid;
-          wifiPassInput.focus();
-          logEvent(`Selected SSID: ${net.ssid}`, 'text-cyan-300');
-        });
-
-        scannedNetworksList.appendChild(row);
-      });
-
       logEvent(`Found ${networks.length} real Wi-Fi access points`, 'text-emerald-400 font-semibold');
     });
 
+    document.getElementById('togglePassEye')?.addEventListener('click', (event) => {
+      const button = event.currentTarget;
+      const visible = wifiPassInput.type === 'password';
+      wifiPassInput.type = visible ? 'text' : 'password';
+      button.setAttribute('aria-pressed', String(visible));
+      button.setAttribute('aria-label', visible ? 'Hide Wi-Fi password' : 'Show Wi-Fi password');
+      button.setAttribute('title', visible ? 'Hide Wi-Fi password' : 'Show Wi-Fi password');
+    });
+
+    syncWifiConnectButton();
     document.getElementById('saveWifiBtn')?.addEventListener('click', async () => {
-      const ssid = wifiSsidInput.value.trim();
-      const pass = wifiPassInput.value;
+      let ssid = wifiSsidInput.value.trim();
+      let pass = wifiPassInput.value;
+      let reuseSavedPass = false;
+      if (!ssid && state.wifiRouterConnected && (state.wifiSsid || state.wifiSavedSsid)) {
+        ssid = state.wifiSsid || state.wifiSavedSsid;
+        reuseSavedPass = true;
+        pass = '';
+      }
       if (!ssid) {
         alert('Please select or enter an SSID');
         return;
       }
-      logEvent(`Connecting to Wi-Fi: "${ssid}"...`, 'text-cyan-300 font-semibold');
-      const host = window.location.host || 'penbot.local';
-      const connectUrl = (window.location.protocol.startsWith('http') && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')
+      if (!pass && (state.wifiSavedSsid === ssid || state.wifiSsid === ssid)) {
+        reuseSavedPass = true;
+      }
+      const btn = document.getElementById('saveWifiBtn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Connecting…';
+      }
+      logEvent(`${reuseSavedPass ? 'Reconnecting' : 'Saving'} Wi-Fi "${ssid}" — robot will reboot and auto-join…`, 'text-cyan-300 font-semibold');
+      const host = getRobotHost();
+      const connectUrl = (window.location.protocol.startsWith('http') && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname))
         ? '/api/wifi/connect'
         : `http://${host}/api/wifi/connect`;
 
+      let joinConfirmed = false;
       try {
+        const payload = reuseSavedPass
+          ? { ssid, reuseSavedPass: true }
+          : { ssid, pass };
         const res = await fetch(connectUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ssid, pass })
+          body: JSON.stringify(payload)
         });
-        if (res.ok) {
-          logEvent(`Wi-Fi credentials saved for "${ssid}". ESP32-S3 joining station mode.`, 'text-emerald-400 font-bold');
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        // Password never stays on screen after a successful submit.
+        if (wifiPassInput) {
+          wifiPassInput.value = '';
+          wifiPassInput.defaultValue = '';
+        }
+        const statusUrl = connectUrl.replace('/api/wifi/connect', '/api/wifi/status');
+        if (btn) btn.textContent = 'Rebooting…';
+        logEvent('Credentials saved. PenBot reboots in ~2s, then auto-joins Wi-Fi on boot. Reconnect to PenBot-Setup after restart…', 'text-cyan-300');
+        clearWifiFormFields();
+        const deadline = Date.now() + 90000;
+        let lastStatus = null;
+        let sawRebootGap = false;
+        while (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          try {
+            const statusRes = await fetch(statusUrl, { cache: 'no-store' });
+            if (!statusRes.ok) {
+              sawRebootGap = true;
+              continue;
+            }
+            lastStatus = await statusRes.json();
+            if (lastStatus.rebooting) {
+              if (btn) btn.textContent = 'Rebooting…';
+              continue;
+            }
+            updateWifiUi(lastStatus);
+            const linkedSsid = String(lastStatus.ssid || lastStatus.wifiSsid || '').trim();
+            if (homeWifiIsLinked(lastStatus) && linkedSsid === ssid) {
+              joinConfirmed = true;
+              clearWifiFormFields();
+              if (btn) {
+                btn.disabled = false;
+                syncWifiConnectButton('Reconnect');
+              }
+              const internetState = homeWifiInternetState(lastStatus);
+              if (internetState === 'online') {
+                logEvent(`PenBot auto-joined "${linkedSsid}" with Internet at ${lastStatus.ip}.`, 'text-emerald-400 font-bold');
+              } else if (internetState === 'unavailable') {
+                logEvent(`PenBot auto-joined "${ssid}", but Internet access failed.`, 'text-amber-300 font-semibold');
+              } else {
+                logEvent(`PenBot auto-joined "${ssid}" at ${lastStatus.ip}.`, 'text-emerald-400 font-semibold');
+              }
+              return;
+            }
+            if (sawRebootGap && lastStatus.willAutoJoin && !homeWifiIsLinked(lastStatus)) {
+              if (btn) btn.textContent = 'Auto-joining…';
+            }
+          } catch (statusError) {
+            sawRebootGap = true;
+            if (btn) btn.textContent = 'Waiting for reboot…';
+          }
+        }
+        const statusCode = lastStatus?.status;
+        const linkedSsid = String(lastStatus?.ssid || lastStatus?.wifiSsid || '').trim();
+        if (homeWifiIsLinked(lastStatus) && linkedSsid === ssid) {
+          joinConfirmed = true;
+          clearWifiFormFields();
+          if (btn) {
+            btn.disabled = false;
+            syncWifiConnectButton('Reconnect');
+          }
+          const internetState = homeWifiInternetState(lastStatus);
+          if (internetState === 'unavailable') {
+            logEvent(`PenBot joined "${ssid}" at ${lastStatus.ip}, but Internet access failed.`, 'text-amber-300 font-semibold');
+          } else if (internetState === 'checking') {
+            logEvent(`PenBot joined "${ssid}" at ${lastStatus.ip}, but the Internet check is still pending.`, 'text-amber-300 font-semibold');
+          } else {
+            logEvent(`PenBot joined "${ssid}" with Internet at ${lastStatus.ip}.`, 'text-emerald-400 font-semibold');
+          }
+        } else if (homeWifiIsLinked(lastStatus) && linkedSsid && linkedSsid !== ssid) {
+          logEvent(`Credentials for "${ssid}" were saved, but PenBot is still connected to "${lastStatus.ssid}".`, 'text-amber-300 font-semibold');
+        } else if (statusCode === 1) {
+          logEvent('Network not found. PenBot requires a visible 2.4 GHz Wi-Fi network; 5 GHz-only networks are unsupported.', 'text-rose-400 font-semibold');
+        } else if (statusCode === 4) {
+          logEvent('Wi-Fi authentication failed. Check the password and router security settings.', 'text-rose-400 font-semibold');
+        } else if (lastStatus?.disconnectReason === 15) {
+          logEvent('Router Wi-Fi handshake timed out (reason 15). Check the saved password and use WPA2-Personal (AES) on a 2.4 GHz network. PenBot-Setup remains available.', 'text-rose-400 font-semibold');
         } else {
-          logEvent(`Wi-Fi connect request failed: HTTP ${res.status}`, 'text-rose-400');
+          logEvent(`PenBot is still not connected${statusCode !== undefined ? ` (Wi-Fi status ${statusCode})` : ''}. Check the password and use a 2.4 GHz network.`, 'text-rose-400 font-semibold');
         }
       } catch (e) {
-        logEvent(`Wi-Fi connection error: ${e.message}`, 'text-rose-400');
+        logEvent(`Wi-Fi connect request failed: ${e.message}`, 'text-rose-400');
+      } finally {
+        if (btn && !joinConfirmed) {
+          btn.disabled = false;
+          syncWifiConnectButton();
+        }
       }
     });
 
@@ -1497,59 +3115,374 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const aiApiKeyBadge = document.getElementById('aiApiKeyBadge');
     const personalInstructionInput = document.getElementById('personalInstructionInput');
     const savePersonalInstructionBtn = document.getElementById('savePersonalInstructionBtn');
+    let personalInstructionLoaded = false;
+    if (personalInstructionInput) {
+      personalInstructionInput.value = localStorage.getItem('penbot_personal_instructions') || '';
+    }
 
     const providerDefaults = {
-      gemini: { url: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
-      groq: { url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
+      gemini: { url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-latest' },
+      groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
       openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      azurefoundry: { url: 'https://YOUR-RESOURCE.services.ai.azure.com', model: 'your-deployment-name' },
+      copilotrelay: { url: 'http://192.168.1.20:43117/v1', model: 'auto' },
       anthropic: { url: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-20241022' },
       deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
       ollama: { url: 'http://localhost:11434/v1', model: 'llama3.2' },
+      freellmapi: { url: 'http://192.168.1.20:3001/v1', model: 'qwen/qwen3.5-max:free' },
+      nexuslink: { url: '', model: 'nexuslink' },
       custom: { url: 'https://api.openai.com/v1', model: 'custom-model' }
     };
+    let configuredAiProviders = {};
+    let aiProviderProfiles = {};
+    const aiProviderLabels = {};
+    aiProviderSelect?.querySelectorAll('option').forEach((option) => {
+      aiProviderLabels[option.value] = option.textContent.replace(/\s+· Saved$/, '');
+    });
+
+    function loadAiProviderConfig(provider) {
+      let profile = aiProviderProfiles[provider];
+      if (!profile) {
+        try { profile = JSON.parse(localStorage.getItem(`penbot_ai_profile_${provider}`) || 'null'); }
+        catch (_) { profile = null; }
+      }
+      const defaults = providerDefaults[provider] || { url: '', model: '' };
+      if (aiBaseUrlInput) aiBaseUrlInput.value = profile?.baseUrl || defaults.url;
+      if (aiModelInput) aiModelInput.value = profile?.model || defaults.model;
+      // Restore key from robot NVS profile (or in-memory after Save). Never clear on switch.
+      if (aiApiKeyInput) {
+        const savedKey = (profile && typeof profile.apiKey === 'string') ? profile.apiKey : '';
+        aiApiKeyInput.value = savedKey;
+      }
+      const modelLabel = document.getElementById('aiModelLabel');
+      const credentialLabel = document.getElementById('aiCredentialLabel');
+      if (modelLabel) modelLabel.textContent = provider === 'azurefoundry' ? 'Deployment / model:' : 'Model Name:';
+      if (credentialLabel) credentialLabel.textContent =
+        provider === 'azurefoundry' ? 'Azure AI Foundry API key:' :
+          provider === 'copilotrelay' ? 'Copilot relay shared bearer token:' : 'Provider API key:';
+      if (aiApiKeyInput) aiApiKeyInput.placeholder =
+        provider === 'copilotrelay'
+          ? 'Fine-grained PAT or relay token (32+ chars)'
+          : 'Paste provider key...';
+    }
+
+    function persistProviderProfileMeta(provider, profile) {
+      // Keep URL/model in localStorage for UX; keys stay on the robot NVS only.
+      const meta = {
+        baseUrl: profile?.baseUrl || '',
+        model: profile?.model || '',
+        hasKey: !!(profile?.apiKey || profile?.hasKey)
+      };
+      localStorage.setItem(`penbot_ai_profile_${provider}`, JSON.stringify(meta));
+    }
+
+    function renderAiProviderMarkers() {
+      aiProviderSelect?.querySelectorAll('option').forEach((option) => {
+        const label = aiProviderLabels[option.value] || option.value;
+        option.textContent = label + (configuredAiProviders[option.value] ? ' · Saved' : '');
+      });
+    }
+
+    function syncNexusHint() {
+      const hint = document.getElementById('nexuslinkHint');
+      const on = !!(aiProviderSelect && aiProviderSelect.value === 'nexuslink');
+      if (hint) hint.classList.toggle('hidden', !on);
+      if (aiBaseUrlInput) {
+        aiBaseUrlInput.placeholder = on ? 'http://PHONE-IP:8080/v1' : 'https://api.openai.com/v1';
+      }
+    }
 
     aiProviderSelect?.addEventListener('change', (e) => {
       const p = e.target.value;
-      if (providerDefaults[p]) {
-        aiBaseUrlInput.value = providerDefaults[p].url;
-        aiModelInput.value = providerDefaults[p].model;
-      }
+      loadAiProviderConfig(p);
+      if (p === 'nexuslink' && aiModelInput) aiModelInput.value = aiProviderProfiles[p]?.model || 'nexuslink';
+      syncNexusHint();
       updateAiKeyBadge();
+      refreshAiSaveState();
+      if (configuredAiProviders[p] && state.wsConnected && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          aiProvider: p,
+          aiBaseUrl: aiBaseUrlInput?.value.trim() || '',
+          aiModel: aiModelInput?.value.trim() || ''
+        }));
+        localStorage.setItem('penbot_ai_provider', p);
+      }
     });
 
     function updateAiKeyBadge() {
       const p = aiProviderSelect.value;
-      const savedKey = localStorage.getItem(`penbot_ai_key_${p}`) || localStorage.getItem('penbot_ai_key') || '';
-      if (savedKey || p === 'ollama') {
+      if (configuredAiProviders[p]) {
         aiApiKeyBadge.textContent = 'CONFIGURED';
         aiApiKeyBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold';
       } else {
-        aiApiKeyBadge.textContent = 'NO KEY SET';
+        aiApiKeyBadge.textContent = 'NOT CONFIGURED';
         aiApiKeyBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
       }
     }
 
     // Load persisted AI settings
-    const savedProvider = localStorage.getItem('penbot_ai_provider') || 'gemini';
+    let savedProvider = localStorage.getItem('penbot_ai_provider') || 'freellmapi';
+    let savedUrl = localStorage.getItem('penbot_ai_base_url') || providerDefaults[savedProvider]?.url || '';
+    let savedModel = localStorage.getItem('penbot_ai_model') || providerDefaults[savedProvider]?.model || '';
+    if (savedModel === 'gemini-2.5-flash' || savedModel === 'gemini-2.5-pro' || savedModel === 'gemini-2.0-flash' || savedModel === 'gemini-3.5-flash' || savedModel === 'gemini-3.8-flash') {
+      savedModel = 'gemini-flash-latest';
+      localStorage.setItem('penbot_ai_model', savedModel);
+    }
     if (aiProviderSelect) aiProviderSelect.value = savedProvider;
-    const savedUrl = localStorage.getItem('penbot_ai_base_url') || providerDefaults[savedProvider]?.url || '';
     if (aiBaseUrlInput) aiBaseUrlInput.value = savedUrl;
-    const savedModel = localStorage.getItem('penbot_ai_model') || providerDefaults[savedProvider]?.model || '';
     if (aiModelInput) aiModelInput.value = savedModel;
-    const initialKey = localStorage.getItem(`penbot_ai_key_${savedProvider}`) || localStorage.getItem('penbot_ai_key') || '';
-    if (aiApiKeyInput) aiApiKeyInput.value = initialKey;
+    // Keys come from robot NVS via /api/ai/providers — do not wipe the field here.
+    Object.keys(localStorage).filter((key) => key === 'penbot_ai_key' || key.startsWith('penbot_ai_key_'))
+      .forEach((key) => localStorage.removeItem(key));
+    loadAiProviderConfig(savedProvider);
+    syncNexusHint();
     updateAiKeyBadge();
 
+    let aiProviderStatusLoaded = false;
+    async function refreshAiProviderStatus() {
+      try {
+        const host = getRobotHost();
+        const origin = window.location.host === host ? '' : `http://${host}`;
+        const response = await fetch(`${origin}/api/ai/providers`, { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json();
+        configuredAiProviders = data.configured || {};
+        const nextProfiles = data.profiles || {};
+        // Merge so an in-progress typed key is not wiped by a poll without apiKey.
+        Object.entries(nextProfiles).forEach(([provider, profile]) => {
+          const prev = aiProviderProfiles[provider] || {};
+          aiProviderProfiles[provider] = {
+            ...prev,
+            ...profile,
+            apiKey: (profile && profile.apiKey) || prev.apiKey || ''
+          };
+          persistProviderProfileMeta(provider, aiProviderProfiles[provider]);
+        });
+        renderAiProviderMarkers();
+        if (!aiProviderStatusLoaded && data.primary && aiProviderSelect) {
+          aiProviderSelect.value = data.primary;
+          localStorage.setItem('penbot_ai_provider', data.primary);
+          loadAiProviderConfig(data.primary);
+          aiProviderStatusLoaded = true;
+          syncNexusHint();
+        } else if (aiProviderSelect) {
+          const editing = [aiApiKeyInput, aiBaseUrlInput, aiModelInput]
+            .includes(document.activeElement);
+          if (!editing) loadAiProviderConfig(aiProviderSelect.value);
+        }
+        updateAiKeyBadge();
+        refreshAiSaveState();
+        const usage = data.usage || {};
+        const activeEl = document.getElementById('aiUsageActive');
+        const tokenEl = document.getElementById('aiUsageTokens');
+        const requestEl = document.getElementById('aiUsageRequests');
+        const quotaPanel = document.getElementById('aiQuotaTelemetry');
+        const quotaUnavailable = document.getElementById('aiQuotaUnavailable');
+        const quotaBar = document.getElementById('aiQuotaBar');
+        const quotaLabel = document.getElementById('aiQuotaLabel');
+        const quotaPercent = document.getElementById('aiQuotaPercent');
+        const quotaUsed = document.getElementById('aiQuotaUsed');
+        const quotaRemaining = document.getElementById('aiQuotaRemaining');
+        const quotaReset = document.getElementById('aiQuotaReset');
+        if (activeEl) activeEl.textContent =
+          `${usage.activeProvider || data.primary || '—'} / ${usage.activeModel || '—'}`;
+        if (tokenEl) tokenEl.textContent = usage.tokenUsageAvailable
+          ? `${Number(usage.inputTokensSinceBoot || 0).toLocaleString()} / ${Number(usage.outputTokensSinceBoot || 0).toLocaleString()}`
+          : 'Not reported';
+        if (requestEl) requestEl.textContent = Number(usage.requestsSinceBoot || 0).toLocaleString();
+        const quotaReady = usage.limitAvailable && Number.isFinite(usage.limit) &&
+          usage.limit > 0 && Number.isFinite(usage.remaining);
+        quotaPanel?.classList.toggle('hidden', !quotaReady);
+        quotaUnavailable?.classList.toggle('hidden', quotaReady);
+        if (quotaReady) {
+          const limit = Number(usage.limit);
+          const remaining = Math.min(limit, Math.max(0, Number(usage.remaining)));
+          const used = limit - remaining;
+          const percent = Math.min(100, Math.max(0, Number(usage.limitUsedPercent)));
+          if (quotaLabel) quotaLabel.textContent = `${usage.limitUnit || 'Quota'} usage`;
+          if (quotaPercent) quotaPercent.textContent = `${percent.toFixed(1)}%`;
+          if (quotaUsed) quotaUsed.textContent = `Used ${used.toLocaleString()} / ${limit.toLocaleString()}`;
+          if (quotaRemaining) quotaRemaining.textContent = `Left ${remaining.toLocaleString()}`;
+          if (quotaBar) {
+            quotaBar.style.width = `${percent}%`;
+            quotaBar.parentElement?.setAttribute('aria-valuenow', percent.toFixed(1));
+            quotaBar.classList.remove('bg-cyan-400', 'bg-amber-400', 'bg-rose-400');
+            quotaBar.classList.add(percent >= 90 ? 'bg-rose-400' : percent >= 70 ? 'bg-amber-400' : 'bg-cyan-400');
+          }
+          if (quotaReset) {
+            const resetMs = usage.resetDate ? Date.parse(usage.resetDate) : NaN;
+            quotaReset.textContent = Number.isFinite(resetMs) ? `Reset ${new Date(resetMs).toLocaleString()}` : '';
+          }
+        }
+        const promptInput = document.getElementById('personalInstructionInput');
+        if (!personalInstructionLoaded && promptInput && typeof data.personalInstruction === 'string') {
+          if (!localStorage.getItem('penbot_personal_instructions')) promptInput.value = data.personalInstruction;
+          personalInstructionLoaded = true;
+        }
+      } catch (_) {}
+    }
+
+    refreshAiProviderStatus();
+    setInterval(refreshAiProviderStatus, 10000);
+
+    function pushAiConfig() {
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) return false;
+      ws.send(JSON.stringify({
+        aiProvider: aiProviderSelect ? aiProviderSelect.value : 'gemini',
+        aiBaseUrl: aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '',
+        aiModel: aiModelInput ? aiModelInput.value.trim() : '',
+        apiKey: aiApiKeyInput ? aiApiKeyInput.value.trim() : '',
+        aiPrompt: personalInstructionInput ? personalInstructionInput.value.trim() : '',
+        listen: true
+      }));
+      if (personalInstructionInput) {
+        localStorage.setItem('penbot_personal_instructions', personalInstructionInput.value.trim());
+      }
+      return true;
+    }
+
+    function updateAiLiveStatus(data) {
+      const el = document.getElementById('aiLiveStatus');
+      if (!el || !data) return;
+      const phase = data.voicePhase || '';
+      const heard = data.heard || '';
+      const reply = data.reply || '';
+      const name = state.botName || 'CHUWI';
+      let line = data.aiReady ? 'Key is on the robot. ' : 'No key on the robot yet. ';
+      if (data.wifiConnected === false) line += 'Robot has no home Wi-Fi, so Gemini cannot answer. ';
+      else if (data.aiConvo) line += 'Chatting with ' + name + '. ';
+      else line += 'Say "' + name + '" to start. ';
+      if (phase === 'record') line += 'Hearing you. ';
+      else if (phase === 'think') line += (aiProviderSelect && aiProviderSelect.value === 'nexuslink') ? 'Asking the phone. ' : `Asking ${aiProviderSelect?.value || 'AI provider'}. `;
+      else if (phase === 'speak') line += 'Speaking. ';
+      if (heard) line += 'Heard: ' + heard + '. ';
+      if (reply) line += 'Said: ' + reply + '.';
+      el.textContent = line;
+    }
+
+    const aiSaveLabel = 'Save';
+    let aiSavedSnapshot = '';
+
+    function showToast(message, ok) {
+      let el = document.getElementById('penbotToast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'penbotToast';
+        el.className = 'penbot-toast';
+        document.body.appendChild(el);
+      }
+      el.textContent = message;
+      el.classList.toggle('bad', ok === false);
+      el.classList.add('show');
+      clearTimeout(el._hide);
+      el._hide = setTimeout(() => el.classList.remove('show'), 2400);
+    }
+
+    function aiSettingsSnapshot() {
+      return [
+        aiProviderSelect ? aiProviderSelect.value : '',
+        aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '',
+        aiModelInput ? aiModelInput.value.trim() : '',
+        aiApiKeyInput ? aiApiKeyInput.value.trim() : '',
+        personalInstructionInput ? personalInstructionInput.value.trim() : ''
+      ].join('|');
+    }
+
+    function setAiSaveStable(stable) {
+      if (!saveAiKeyBtn) return;
+      saveAiKeyBtn.disabled = stable;
+      saveAiKeyBtn.textContent = stable ? 'Saved' : aiSaveLabel;
+      saveAiKeyBtn.classList.toggle('ai-save-stable', stable);
+    }
+
+    function refreshAiSaveState() {
+      setAiSaveStable(!!aiSavedSnapshot && aiSettingsSnapshot() === aiSavedSnapshot);
+    }
+
+    function applyProviderLink(provider) {
+      const d = providerDefaults[provider];
+      if (!d) return;
+      if (provider === 'nexuslink' && aiModelInput) aiModelInput.value = 'nexuslink';
+      if (aiBaseUrlInput && !aiBaseUrlInput.value.trim()) aiBaseUrlInput.value = d.url;
+      if (aiModelInput && !aiModelInput.value.trim()) aiModelInput.value = d.model;
+    }
+
+    function aiInputReady() {
+      const provider = aiProviderSelect ? aiProviderSelect.value : '';
+      const url = aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '';
+      const model = aiModelInput ? aiModelInput.value.trim() : '';
+      const key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
+      if (!provider || !url || !model) return false;
+      if (!/^https?:\/\//i.test(url)) return false;
+      if (provider === 'copilotrelay' && key.length < 32) return false;
+      if (provider !== 'ollama' && key.length < 8) return false;
+      return true;
+    }
+
+    [aiBaseUrlInput, aiModelInput, aiApiKeyInput, personalInstructionInput].forEach((el) => {
+      el?.addEventListener('input', refreshAiSaveState);
+    });
+
+    savePersonalInstructionBtn?.addEventListener('click', () => {
+      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
+        showToast('Open this page from the robot to save instructions', false);
+        return;
+      }
+      const instruction = (personalInstructionInput?.value || '').trim().slice(0, 299);
+      if (personalInstructionInput) personalInstructionInput.value = instruction;
+      ws.send(JSON.stringify({ aiPrompt: instruction }));
+      localStorage.setItem('penbot_personal_instructions', instruction);
+      savePersonalInstructionBtn.textContent = 'Saved';
+      setTimeout(() => { savePersonalInstructionBtn.textContent = 'Save Personal Instructions'; }, 1500);
+      logEvent('Personal AI instructions saved to the robot', 'text-emerald-400 font-semibold');
+    });
+
     saveAiKeyBtn?.addEventListener('click', () => {
-      const p = aiProviderSelect.value;
-      const key = aiApiKeyInput.value.trim();
+      let key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
+      if ((key.startsWith('AQ.') || key.startsWith('AIza')) && aiProviderSelect) {
+        aiProviderSelect.value = 'gemini';
+      }
+      const p = aiProviderSelect ? aiProviderSelect.value : '';
+      applyProviderLink(p);
+      key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
+      if (!aiInputReady()) {
+        showToast(p === 'copilotrelay'
+          ? 'Add the LAN relay URL, model auto, and 32+ character token'
+          : 'Add the provider link, model, and API key', false);
+        refreshAiSaveState();
+        return;
+      }
       localStorage.setItem('penbot_ai_provider', p);
-      localStorage.setItem(`penbot_ai_key_${p}`, key);
-      localStorage.setItem('penbot_ai_key', key);
-      localStorage.setItem('penbot_ai_base_url', aiBaseUrlInput.value.trim());
-      localStorage.setItem('penbot_ai_model', aiModelInput.value.trim());
+      const profile = {
+        baseUrl: aiBaseUrlInput.value.trim(),
+        model: aiModelInput.value.trim(),
+        apiKey: key,
+        hasKey: key.length > 0
+      };
+      aiProviderProfiles[p] = profile;
+      configuredAiProviders[p] = true;
+      persistProviderProfileMeta(p, profile);
+      Object.keys(localStorage).filter((name) => name === 'penbot_ai_key' || name.startsWith('penbot_ai_key_'))
+        .forEach((name) => localStorage.removeItem(name));
       updateAiKeyBadge();
-      logEvent(`AI configuration stored for ${p.toUpperCase()}`, 'text-emerald-400 font-semibold');
+      const sent = pushAiConfig();
+      if (!sent) {
+        showToast('Open this page from the robot, then tap Save again', false);
+        const live = document.getElementById('aiLiveStatus');
+        if (live) live.textContent = 'This phone is not linked. Open the page from the robot, then tap Save again.';
+        refreshAiSaveState();
+        return;
+      }
+      // Keep the key visible in the field after Save (stored on robot NVS).
+      if (aiApiKeyInput) aiApiKeyInput.value = key;
+      aiSavedSnapshot = aiSettingsSnapshot();
+      setAiSaveStable(true);
+      const live = document.getElementById('aiLiveStatus');
+      if (live) live.textContent = 'Sent to the robot. Talk into its microphone.';
+      showToast('Saved. Robot is using ' + p);
+      logEvent(`AI configuration sent to the robot (${p})`, 'text-emerald-400 font-semibold');
+      setTimeout(refreshAiProviderStatus, 500);
+      refreshAiSaveState();
     });
 
     toggleAiKeyVisibility?.addEventListener('click', () => {
@@ -1562,114 +3495,15 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       }
     });
 
-    // Personal Instructions
-    const savedInstructions = localStorage.getItem('penbot_personal_instructions') || 
-      'You are PenBot (model pen.v1), an autonomous desktop cyber companion. Respond concisely in under 20 words with witty tech humor and helpfulness.';
-    if (personalInstructionInput) personalInstructionInput.value = savedInstructions;
-
-    savePersonalInstructionBtn?.addEventListener('click', () => {
-      const val = personalInstructionInput.value.trim();
-      localStorage.setItem('penbot_personal_instructions', val);
-      savePersonalInstructionBtn.textContent = 'Instructions Saved!';
-      setTimeout(() => { savePersonalInstructionBtn.textContent = 'Save Personal Instructions'; }, 1500);
-      logEvent('Personal AI behavioral instructions saved', 'text-emerald-400 font-semibold');
-    });
-
     // -------------------------------------------------------------------------
-    // AI VOICE PERSONAS (Voice # & Real Customizable Synthesis)
+    // QR CODE GENERATOR (PenBot setup network)
     // -------------------------------------------------------------------------
-    const voicePersonaSelect = document.getElementById('voicePersonaSelect');
-    const voicePitchSlider = document.getElementById('voicePitchSlider');
-    const voiceRateSlider = document.getElementById('voiceRateSlider');
-    const voiceVolSlider = document.getElementById('voiceVolSlider');
-
-    const voicePresets = {
-      '1': { pitch: 1.25, rate: 1.15, vol: 85, name: 'Voice 1' },
-      '2': { pitch: 0.75, rate: 0.95, vol: 90, name: 'Voice 2' },
-      '3': { pitch: 1.05, rate: 1.00, vol: 85, name: 'Voice 3' },
-      '4': { pitch: 1.35, rate: 1.20, vol: 80, name: 'Voice 4' },
-      '5': { pitch: 0.85, rate: 0.90, vol: 95, name: 'Voice 5' }
-    };
-
-    function syncVoiceUi() {
-      state.voicePitch = parseFloat(voicePitchSlider.value);
-      state.voiceRate = parseFloat(voiceRateSlider.value);
-      state.voiceVol = parseInt(voiceVolSlider.value, 10);
-      document.getElementById('pitchValText').textContent = `${state.voicePitch.toFixed(2)}x`;
-      document.getElementById('rateValText').textContent = `${state.voiceRate.toFixed(2)}x`;
-      document.getElementById('volValText').textContent = `${state.voiceVol}%`;
-    }
-
-    voicePersonaSelect?.addEventListener('change', (e) => {
-      const vId = e.target.value;
-      const preset = voicePresets[vId];
-      if (preset) {
-        state.voiceName = preset.name;
-        state.voiceIndex = parseInt(vId, 10);
-        voicePitchSlider.value = preset.pitch;
-        voiceRateSlider.value = preset.rate;
-        voiceVolSlider.value = preset.vol;
-        syncVoiceUi();
-      }
-    });
-
-    voicePitchSlider?.addEventListener('input', syncVoiceUi);
-    voiceRateSlider?.addEventListener('input', syncVoiceUi);
-    voiceVolSlider?.addEventListener('input', syncVoiceUi);
-
-    document.getElementById('resetVoiceDefaultsBtn')?.addEventListener('click', () => {
-      const vId = voicePersonaSelect.value || '1';
-      const preset = voicePresets[vId] || voicePresets['1'];
-      voicePitchSlider.value = preset.pitch;
-      voiceRateSlider.value = preset.rate;
-      voiceVolSlider.value = preset.vol;
-      syncVoiceUi();
-      logEvent(`Voice reset to defaults (${preset.name})`, 'text-cyan-300');
-    });
-
-    function speakRobotText(text) {
-      if ('speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const msg = new SpeechSynthesisUtterance(text);
-        msg.pitch = state.voicePitch;
-        msg.rate = state.voiceRate;
-        msg.volume = state.voiceVol / 100;
-        const voices = window.speechSynthesis.getVoices();
-        if (voices && voices.length > 0) {
-          // Distribute distinct browser voices across Voice 1-5
-          const chosenVoice = voices[(state.voiceIndex - 1) % voices.length];
-          if (chosenVoice) msg.voice = chosenVoice;
-        }
-        window.speechSynthesis.speak(msg);
-      }
-    }
-
-    document.getElementById('previewVoiceBtn')?.addEventListener('click', () => {
-      const sample = `Hello! I am ${state.botName}, testing ${state.voiceName}. Pitch is ${state.voicePitch.toFixed(2)}x and speed is ${state.voiceRate.toFixed(2)}x.`;
-      speakRobotText(sample);
-      logEvent(`Voice Preview: "${sample}"`, 'text-cyan-300');
-    });
-
-    // -------------------------------------------------------------------------
-    // QR CODE GENERATOR (Wi-Fi vs URL Mode)
-    // -------------------------------------------------------------------------
-    let qrCurrentMode = 'WIFI';
-    const qrModeWifiBtn = document.getElementById('qrModeWifiBtn');
-    const qrModeUrlBtn = document.getElementById('qrModeUrlBtn');
 
     function renderDynamicQr() {
       const qrBox = document.getElementById('qrCodeContainer');
       if (!qrBox) return;
 
-      const host = window.location.host || '192.168.4.1';
-      let payload = '';
-
-      if (qrCurrentMode === 'WIFI') {
-        const apSsid = `${state.botName}-Setup`;
-        payload = `WIFI:S:${apSsid};T:WPA;P:12345678;;`;
-      } else {
-        payload = `http://${host}/`;
-      }
+      const payload = 'WIFI:S:PenBot-Setup;T:WPA;P:12345678;;';
 
       try {
         const qr = qrcode(0, 'M');
@@ -1681,22 +3515,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       }
 
       const copySsid = document.getElementById('copySsidBtn');
-      if (copySsid) copySsid.textContent = `${state.botName}-Setup [Copy]`;
+      if (copySsid) copySsid.textContent = `PenBot-Setup [Copy]`;
     }
-
-    qrModeWifiBtn?.addEventListener('click', () => {
-      qrCurrentMode = 'WIFI';
-      qrModeWifiBtn.className = 'py-1 px-2 rounded-lg bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/30';
-      qrModeUrlBtn.className = 'py-1 px-2 rounded-lg text-zinc-400 hover:text-white';
-      renderDynamicQr();
-    });
-
-    qrModeUrlBtn?.addEventListener('click', () => {
-      qrCurrentMode = 'URL';
-      qrModeUrlBtn.className = 'py-1 px-2 rounded-lg bg-cyan-500/20 text-cyan-300 font-semibold border border-cyan-500/30';
-      qrModeWifiBtn.className = 'py-1 px-2 rounded-lg text-zinc-400 hover:text-white';
-      renderDynamicQr();
-    });
 
     renderDynamicQr();
 
@@ -1716,40 +3536,28 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       });
     }
 
-    setupCopy('copySsidBtn', () => `${state.botName}-Setup`, 'SSID');
+    setupCopy('copySsidBtn', () => `PenBot-Setup`, 'SSID');
     setupCopy('copyPassBtn', '12345678', 'Password');
     setupCopy('copyUrlBtn', 'http://192.168.4.1', 'Portal URL');
 
     // -------------------------------------------------------------------------
-    // BOT RENAMER MODAL
+    // BOT IDENTITY — wake name fixed as CHUWI (rename retired)
     // -------------------------------------------------------------------------
-    const renameModal = document.getElementById('renameModal');
     const settingsBotNamePreview = document.getElementById('settingsBotNamePreview');
 
-    document.getElementById('openRenameModalBtn')?.addEventListener('click', () => {
-      document.getElementById('newBotNameInput').value = state.botName;
-      renameModal.classList.remove('hidden');
-    });
-    document.getElementById('closeRenameModalBtn')?.addEventListener('click', () => renameModal.classList.add('hidden'));
-    document.getElementById('cancelRenameBtn')?.addEventListener('click', () => renameModal.classList.add('hidden'));
-
-    function applyBotName(name) {
-      state.botName = name;
-      document.getElementById('headerBotName').textContent = name;
-      document.getElementById('pageTitle').textContent = `${name} // Mobile Companion OS`;
-      if (settingsBotNamePreview) settingsBotNamePreview.textContent = name;
+    function applyBotName() {
+      const fixed = 'CHUWI';
+      state.botName = fixed;
+      const headerName = document.getElementById('headerBotName');
+      const controlName = document.getElementById('controlBotName');
+      if (headerName) headerName.textContent = fixed;
+      if (controlName) controlName.textContent = fixed;
+      document.getElementById('pageTitle').textContent = `${fixed} // Mobile Companion OS`;
+      if (settingsBotNamePreview) settingsBotNamePreview.textContent = fixed;
       renderDynamicQr();
     }
-
-    document.getElementById('confirmRenameBtn')?.addEventListener('click', () => {
-      const val = document.getElementById('newBotNameInput').value.trim();
-      if (val) {
-        applyBotName(val);
-        localStorage.setItem('penbot_name', val);
-        renameModal.classList.add('hidden');
-        logEvent(`Bot renamed to "${val}"`, 'text-cyan-300 font-bold');
-      }
-    });
+    applyBotName();
+    loadFirmwareInfo();
 
     // -------------------------------------------------------------------------
     // FIRMWARE FLASH / OTA UPDATE MODAL (Identical to Desktop)
@@ -1798,7 +3606,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       flashPercentText.textContent = '0%';
       logEvent(`Initiating OTA firmware update: ${file.name} (${(file.size/1024).toFixed(1)} KB)...`, 'text-amber-300 font-bold');
 
-      const host = window.location.host || 'penbot.local';
+      const host = getRobotHost();
       const formData = new FormData();
       formData.append('update', file, file.name);
 
@@ -1851,6 +3659,145 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         });
       });
     });
+
+    // -------------------------------------------------------------------------
+    // REGION / TIMEZONE SETTINGS
+    // -------------------------------------------------------------------------
+    const timezoneSelect = document.getElementById('timezoneSelect');
+    const timezonePosixLabel = document.getElementById('timezonePosixLabel');
+    const clockPreviewText = document.getElementById('clockPreviewText');
+    const saveTimezoneBtn = document.getElementById('saveTimezoneBtn');
+
+    function applyTimezoneUi() {
+      if (!timezoneSelect) return;
+      if (!timezoneSelect.options.length) {
+        TIMEZONE_OPTIONS.forEach((z) => {
+          const opt = document.createElement('option');
+          opt.value = z.timezone;
+          opt.textContent = z.region;
+          opt.dataset.region = z.region;
+          opt.dataset.iana = z.iana;
+          timezoneSelect.appendChild(opt);
+        });
+      }
+      const match = TIMEZONE_OPTIONS.find(
+        (z) => z.timezone === state.timezone || z.region === state.region
+      ) || TIMEZONE_OPTIONS[0];
+      state.region = match.region;
+      state.timezone = match.timezone;
+      state.timeIana = match.iana;
+      timezoneSelect.value = match.timezone;
+      if (timezonePosixLabel) timezonePosixLabel.textContent = match.timezone;
+      if (clockPreviewText) clockPreviewText.textContent = formatClock12();
+    }
+
+    timezoneSelect?.addEventListener('change', () => {
+      const opt = timezoneSelect.selectedOptions[0];
+      if (!opt) return;
+      state.timezone = opt.value;
+      state.region = opt.dataset.region || opt.textContent;
+      state.timeIana = opt.dataset.iana || 'UTC';
+      if (timezonePosixLabel) timezonePosixLabel.textContent = state.timezone;
+      if (clockPreviewText) clockPreviewText.textContent = formatClock12();
+    });
+
+    saveTimezoneBtn?.addEventListener('click', () => {
+      localStorage.setItem('penbot_region', state.region);
+      localStorage.setItem('penbot_timezone', state.timezone);
+      localStorage.setItem('penbot_time_iana', state.timeIana);
+      if (state.wsConnected && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ region: state.region, timezone: state.timezone }));
+      }
+      saveTimezoneBtn.textContent = 'Saved';
+      setTimeout(() => { saveTimezoneBtn.textContent = 'Save Timezone'; }, 1200);
+      logEvent(`Timezone saved: ${state.region}`, 'text-emerald-400');
+    });
+
+    applyTimezoneUi();
+    enhanceNativeSelect(document.getElementById('aiProviderSelect'));
+    enhanceNativeSelect(document.getElementById('timezoneSelect'));
+    setInterval(() => {
+      if (clockPreviewText) clockPreviewText.textContent = formatClock12();
+      if ((state.showClock || (state.clockUntilMs && performance.now() < state.clockUntilMs)) &&
+          !state.wsConnected) {
+        state.clockText = formatClock12();
+      }
+    }, 1000);
+
+    // Keep focused inputs above the soft keyboard on phones.
+    (function setupKeyboardAvoidance() {
+      const main = document.querySelector('main');
+      let focusedField = null;
+      let kbOpen = false;
+
+      function isEditable(el) {
+        if (!el || el.disabled || el.readOnly) return false;
+        if (el.tagName === 'TEXTAREA') return true;
+        if (el.tagName !== 'INPUT') return false;
+        const type = (el.type || 'text').toLowerCase();
+        return !['button', 'checkbox', 'radio', 'range', 'file', 'submit', 'reset', 'color', 'hidden'].includes(type);
+      }
+
+      function keyboardInset() {
+        if (!window.visualViewport) return 0;
+        const covered = window.innerHeight - (window.visualViewport.height + window.visualViewport.offsetTop);
+        return Math.max(0, Math.round(covered));
+      }
+
+      function applyKeyboardLayout() {
+        const inset = keyboardInset();
+        const open = inset > 80 || (focusedField && inset > 24);
+        kbOpen = open;
+        document.body.classList.toggle('keyboard-open', open);
+        document.body.style.setProperty('--kb-inset', `${open ? inset : 0}px`);
+        if (!focusedField || !main) return;
+        focusedField.classList.add('kb-scroll-pad');
+        const fieldRect = focusedField.getBoundingClientRect();
+        const visibleBottom = window.visualViewport
+          ? window.visualViewport.offsetTop + window.visualViewport.height
+          : window.innerHeight;
+        const needed = fieldRect.bottom - (visibleBottom - 18);
+        if (needed > 0) {
+          main.scrollTop += needed;
+        } else if (fieldRect.top < 72) {
+          main.scrollTop -= (72 - fieldRect.top);
+        }
+      }
+
+      function scheduleKeyboardLayout() {
+        requestAnimationFrame(() => {
+          applyKeyboardLayout();
+          setTimeout(applyKeyboardLayout, 80);
+          setTimeout(applyKeyboardLayout, 220);
+        });
+      }
+
+      document.addEventListener('focusin', (ev) => {
+        const el = ev.target;
+        if (!isEditable(el)) return;
+        focusedField = el;
+        scheduleKeyboardLayout();
+      });
+
+      document.addEventListener('focusout', () => {
+        setTimeout(() => {
+          const active = document.activeElement;
+          if (isEditable(active)) {
+            focusedField = active;
+            scheduleKeyboardLayout();
+            return;
+          }
+          focusedField = null;
+          document.body.classList.remove('keyboard-open');
+          document.body.style.setProperty('--kb-inset', '0px');
+          kbOpen = false;
+        }, 60);
+      });
+
+      window.visualViewport?.addEventListener('resize', scheduleKeyboardLayout);
+      window.visualViewport?.addEventListener('scroll', scheduleKeyboardLayout);
+      window.addEventListener('resize', scheduleKeyboardLayout);
+    })();
   </script>
 </body>
 </html>

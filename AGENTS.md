@@ -1,137 +1,90 @@
-# pen-ai-bot (Cyber-Cube Mini) — ESP32-S3 Autonomous Desktop Companion & Web OS
+# pen-ai-bot (Cyber-Cube Mini) — Agent Core Spec
 
-A full-stack embedded robotics monolith combining a **C++ FreeRTOS dual-core firmware** (PlatformIO / Arduino framework) with an **ultra-lightweight responsive Web Dashboard** served directly from the **ESP32-S3 (N16R8)** flash memory via LittleFS.
+ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`, wake name **Chuwi**, aliases `chewy`/`chewey`/`cheewee`). C++17 Arduino/FreeRTOS (**Core 0**: Wi-Fi/WS/AI/Audio, **Core 1**: 60Hz sensors/servos/`TFT_eSPI` eyes) + LittleFS Web OS (`web-dashboard/` mirrored to `firmware/data/`). Baseline: `PENBOT_FIRMWARE_VERSION >= 1.3.86` (power lock). Remote: `https://github.com/penzero00/pen-ai-bot.git` (`main`).
 
----
+## Master Hardware Pinout (LOCKED)
 
-## About The Project
+**CRITICAL:** Never reassign these pins or use strapping pins (`GPIO 0, 3, 45, 46`), Octal Flash/PSRAM pins (`GPIO 26–37`, incl. 33–37 bonded to PSRAM), `GPIO 38` (RGB), `GPIO 41` (no ADC/JTAG MTDI), or `GPIO 47` (`SPICLK_P`).
 
-**pen-ai-bot** is an ultra-compact, low-profile autonomous desktop robot built around the **ESP32-S3 (N16R8)** microcontroller (`16MB Quad/Octal Flash`, `8MB Octal PSRAM`). Designed with a stacked, two-tier structural architecture, it acts as a smart desk companion capable of real-time voice conversations, expressive 60FPS procedural facial animations, autonomous tabletop roaming without falling off edges, mid-air grab detection, live web radio streaming, and wireless PC workflow automation.
-
-1. **Zero-App Local Web OS:** Hosts an embedded, glassmorphic single-page application (SPA) via `ESPAsyncWebServer` + `WebSockets` (`ws://penbot.local/ws`). Users configure Wi-Fi, Gemini/Groq API keys, custom AI voice personas/pitch/speed, system prompts, and servo trims directly from any phone or desktop browser.
-2. **Dual-Core FreeRTOS Architecture:** Strictly separates time-critical Wi-Fi/I2S audio streaming (**Core 0**) from 60FPS ST7789 procedural eye rendering, VL53L0X laser ToF wall avoidance, TCRT5000 cliff/grab safety, and 4-servo kinematics (**Core 1**).
-3. **Cloud AI + PC HID Automation:** Connects to **Google Gemini 2.5 Flash** or **Groq (Llama-3.3-70B)** free-tier APIs for natural voice/text interaction and structured JSON tool-calling, while acting as a **Bluetooth LE / USB HID Keyboard & Mouse** to trigger macros (e.g., `Ctrl+K` in Cursor IDE) on the user's computer.
-
----
-
-## Tech Stack & Ecosystem
-
-| Layer | Technology | Role / Usage |
-| :--- | :--- | :--- |
-| **Monolith Orchestration** | PlatformIO + Bun / Node.js | Unified firmware compilation, LittleFS asset bundling, and serial flashing |
-| **Microcontroller Brain** | ESP32-S3 DevKitC-1 (**N16R8**) | Dual-core Xtensa LX7 @ 240MHz, 16MB Flash, 8MB Octal PSRAM |
-| **Embedded Firmware** | C++17, Arduino Framework, FreeRTOS | Multi-threaded hardware control, I2S DMA audio, and Async Web/WS Server |
-| **Embedded Web App** | Single-File HTML5 / Vue 3 / Tailwind CSS | Responsive glassmorphic control panel & live 60FPS canvas simulator |
-| **State & Persistence** | ESP32 `Preferences.h` (NVS) + LittleFS | Non-volatile storage for Wi-Fi credentials, API keys, voice profile, and servo trims |
-| **Display Engine** | `TFT_eSPI` (ST7789 1.3" 240x240 IPS) | Full-screen `TFT_eSprite` buffered in 8MB PSRAM for tear-free 60FPS eyes |
-| **Audio Pipeline (I2S)** | `INMP441` / `MSM261` Mic + `MAX98357A` Amp | Digital I2S microphone capture (`I2S_NUM_0`) and 3W Class-D speaker output (`I2S_NUM_1`) |
-| **Cloud AI Brain** | Google Gemini API / Groq LPU API | Free-tier LLM inference with structured JSON output (`reply`, `emotion`, `action`, `voice`) |
-
----
-
-## Master Hardware Pinout (LOCKED SPECIFICATION)
-
-**CRITICAL DIRECTIVE:** Agents MUST NEVER reassign these pins or use ESP32-S3 strapping pins (`GPIO 0, 3, 45, 46`) or internal Octal Flash/PSRAM pins (`GPIO 26–37`). Note: On ESP32-S3 N16R8, GPIO 33–37 are internally bonded to the 8MB Octal PSRAM bus and MUST NOT be used for GPIO.
-
-| Subsystem | Component | ESP32-S3 GPIO Pin(s) | Power Rail & Notes |
+| Subsystem | Component | GPIO Pin(s) | Notes |
 | :--- | :--- | :--- | :--- |
-| **Face Display** | 1.3" IPS TFT (`ST7789` 240x240) | `SCK`: **12**, `MOSI`: **11**, `DC`: **9**, `RST`: **13**, `BLK`: **3V3** (or **10**) | 7-pin module: CS tied to GND internally; BLK to 3V3 (or GPIO 10). |
-| **Ears (Mic)** | INMP441 / MSM261 I2S Mic | `SD`: **2**, `WS`: **42**, `SCK`: **41** | `3V3` rail. `L/R` pin wired to `GND`. |
-| **Mouth (Amp)** | MAX98357A I2S Class-D Amp | `BCLK`: **16**, `LRC`: **17**, `DIN`: **18** | **5V Boost Rail** (Never power from ESP32 3V3). |
-| **Touch Sensor** | Top Brass Standoff Screw | `TOUCH4`: **GPIO 4** | Internal ESP32-S3 hardware capacitive touch. |
-| **Head Laser (ToF)** | VL53L0X Distance Sensor | `SDA`: **8**, `SCL`: **15** | `3V3` rail. Mounted above LCD display in the head (pans with neck). |
-| **Body Ultrasonic** | HC-SR04 / HC-SR04P Ultrasonic | `TRIG`: **1**, `ECHO`: **5** | `3V3` or `5V` rail. Mounted in front of the robot body chassis. |
-| **Cliff & Grab IR** | 2x Blue TCRT5000 IR Modules | Left `D0`: **6**, Right `D0`: **7** | `3V3` rail. Single `HIGH` = Cliff (`SCARED`). Both `HIGH > 350ms` = Grabbed (`DIZZY`). |
-| **Drive Wheels** | 2x 360° Continuous Micro Servos | Left Wheel: **21**, Right Wheel: **47** | **5V Boost Rail** + `1000µF 16V` electrolytic capacitor. |
-| **Neck Gimbal** | 1x 180° Micro Servo (Pan Only) | Neck Pan (X): **14** (Panning only, no tilting) | **5V Boost Rail** + `1000µF 16V` electrolytic capacitor. |
+| Face Display | ST7789 240×240 IPS | `SCK`:17 `MOSI`:18 `DC`:39 `RST`:40 `BLK`:11 (or 3V3) | CS tied to GND |
+| Ears (Mic) | INMP441 / MSM261 I2S | `SD`:4 `WS`:5 `SCK`:6 | 3V3, L/R→GND (`I2S_NUM_0`) |
+| Mouth (Amp) | MAX98357A I2S Amp | `BCLK`:15 `LRC`:16 `DIN`:7 | GAIN→GND (12dB), SD→3V3, VIN on 3V3 (`I2S_NUM_1`) |
+| Touch | Top Brass Screw | `TOUCH2`:2 | — |
+| Head ToF | *(removed)* | 41 open | VL53L0X uninstalled; GPIO 8 is back TCRT |
+| Ultrasonic | HC-SR04 / HC-SR04P | `TRIG`:1 `ECHO`:42 | — |
+| Cliff & Grab | 2× TCRT5000 (RF+BL) | Front `D0`:14 Back `D0`:8 | Front `ADC_2_5db` desk~315; Back pot-tuned `ADC_11db` desk~600–700 / cliff→rail; both=grabbed |
+| Battery Sense | IP5306 LED bar | *(no ADC)* | Pack SoC from booster LEDs |
+| Wake Name | Voice trigger | **Chuwi** | Brand stays **penbot** |
+| Drive Wheels | 2× N20 3V + DRV8833 | `AIN1`:12 `AIN2`:13 `BIN1`:10 `BIN2`:9 `STBY`:48 | `VM`←battery+ (not 5V), no PWMA/PWMB |
+| Neck Gimbal | 1× 180° Micro Servo | Pan:21 | On IP5306 5V, 470–1000µF at servo |
 
----
+## Key Paths
 
-## Project Structure
+- Firmware: `firmware/include/{config.h,state.h}`, `firmware/src/{main.cpp,ai_voice.cpp}`
+- Web UI: `web-dashboard/{index.html,desktop/,mobile/}` (edit here only); `firmware/data/` (mirror via `scripts/embed_web.py`)
+- Services/Build: `services/copilot-relay/`, `platformio.ini`, `partitions_16MB.csv`
 
-```text
-pen-ai-bot/
-├── AGENTS.md                         # Master Architecture & AI Coding Agent Directives (THIS FILE)
-├── platformio.ini                    # PlatformIO ESP32-S3 N16R8 config, build flags & libraries
-├── partitions_16MB.csv               # Custom 16MB partition table (4MB App / 8MB LittleFS / NVS)
-├── scripts/
-│   └── embed_web.py                  # Auto-sync hook: web-dashboard/ -> firmware/data/ (pre:buildfs)
-├── firmware/
-│   ├── include/
-│   │   ├── config.h                  # Locked GPIO pinout macros & safety thresholds
-│   │   └── state.h                   # Thread-safe FreeRTOS structs, queues, emotions & VoiceConfig
-│   ├── src/
-│   │   └── main.cpp                  # Dual-core FreeRTOS orchestrator (Core 0 Net/AI, Core 1 HW/Eyes)
-│   └── data/                         # Exact LittleFS flash mirror of web-dashboard/ (100% parity)
-│       ├── index.html                # Automatic responsive device dispatcher
-│       ├── desktop/
-│       │   └── index.html            # Desktop Studio (Widescreen 12-col telemetry & studio)
-│       └── mobile/
-│           └── index.html            # Mobile Companion OS (Touch-first bottom tabs & thumb RC)
-└── web-dashboard/
-    ├── index.html                    # Automatic device-responsive router (mobile/ vs desktop/)
-    ├── desktop/
-    │   └── index.html                # Responsive Desktop Studio
-    └── mobile/
-        └── index.html                # Responsive Mobile Companion (touch-optimized)
-```
+## Execution & Investigation Budget (ABSOLUTE)
 
----
+- **3-call hypothesis cap:** Max **3** read/search calls before stating root cause/hypothesis/fix; hard stop at **5** to report and ask before digging deeper.
+- **Source-only boundary:** Inspect only project sources (`firmware/src/`, `firmware/include/`, `web-dashboard/`, `scripts/`, `services/`, `platformio.ini`, `partitions_16MB.csv`, `sdkconfig*`). NEVER disassemble `.elf` or inspect `.pio/` / `esp-idf` archives.
+- **Targeted slices only:** Locate symbols first, then read only the needed line range. Never read full multi-thousand-line files (`main.cpp`, `ai_voice.cpp`, `web-dashboard/*/index.html`, `human_voice.h`). Search `web-dashboard/`, not `firmware/data/`.
+- **Output & no-repeat rules:** State root cause + exact diff/fix **first** (no preambles, full-file reprints, or closing summaries). Do not re-read unchanged files or re-run passing checks.
+- **Verification & continuity:** Token savings NEVER justify skipping builds/checks or dropping pin/power invariants. If credits exhaust, hand off findings, changes, and validation status cleanly.
 
-## Procedural Eye States & HUD Rules (ST7789 240×240)
+## Hard Safety & Do-Not-Touch Guardrails
 
-All facial expressions are rendered procedurally at **60FPS** inside a `240x240` 16-bit `TFT_eSprite` allocated in PSRAM (`firmware/src/main.cpp` and mirrored in `web-dashboard/index.html`):
+- **Wi-Fi & Audio Volume Lock:** Do NOT alter Wi-Fi/SoftAP/STA/TX-power/network timing or audio/voice volume constants (`AMP_CLEAN_PEAK*`, `AMP_VOICE_VOL_BAT`, `AMP_CUE_PEAK*`, `BOOT_PACK_JINGLE_SCALE`, `penbotAmpPlay` scaling) unless explicitly allowed.
+- **Battery-Only Power-First:** Design/verify for battery-only (`!usb_serial_jtag_is_connected()`) FIRST; never overlap heavy rails (`MAX98357A`, `ST7789`, `SG90`, `N20`). Load `penbot-power-hardware` and check [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) before editing boot/backlight/audio/motor/servo/sensor/timing code.
+- **Web UI Parity:** Mirror `web-dashboard/` → `firmware/data/` via `python scripts/embed_web.py` and verify with `buildfs` + `pio run`.
+- **Serial Port & Flashing:** Never hard-code `COM5` or fixed ports; leave `upload_port` unset. Run `python -m platformio device list` first (`--upload-port <port>` per-run only if needed). Never flash without explicit user authorization.
+- **Changelog Discipline:** Sessions modifying firmware, web dashboard, or build/config MUST add `changelog/00XX_YYYY-MM-DD_HHMM_<topic>.md` (Date/Time+TZ, human-readable AI model, changes, verification) and index it in `CHANGELOG.md`.
 
-1. **Upper-Right Battery HUD (`drawBatteryHud`)**: Every frame renders the compact battery icon (reduced length: `27px`) with the percentage number (`88%`) centered directly **inside** the battery in the top-right corner (`x: 204–231, y: 8–22`). **DO NOT** display Pan/Tilt degree text on the LCD.
-2. **`EMOTION_IDLE` (`0`)**: Neon cyan rounded rectangles with natural blinking every ~2.1 seconds and subtle sine-wave breathing.
-3. **`EMOTION_HAPPY` (`1`)**: Emerald green curved anime arc eyes (`^ ^`) rendered directly with thick curved strokes/arcs, zero black cutout residue. Triggered via AI response or tapping the GPIO 4 brass screw.
-4. **`EMOTION_ANGRY` (`2`)**: Crimson red eyes with sharp diagonal upper-brow slants and smooth rounded corners, rendered directly with zero black cutout residue.
-5. **`EMOTION_THINKING` (`3`)**: Warm gold alternating big and small eyes looking above, switching which eye is raised every ~2.6 seconds (`tick / 160`), centered in place horizontally (`X: 38, 138`) with natural idle-style blinking (`tick % 130 < 5`). **NO eyebrow, NO mouth, and NO top loading dots.**
-6. **`EMOTION_SLEEP` (`4`)**: Dim slate closed eye lines with a floating, fading **`z Z Z` snoring animation** drifting upward from the right eye.
-7. **`EMOTION_SCARED_CLIFF` (`5`)**: Triggered immediately when either TCRT5000 sensor detects a table drop-off (`HIGH`). Renders high-frequency shivering electric cyan anime **`> <` wincing chevrons** (thick clean strokes, **no mouth**, **no pupils**) while executing a `450ms` emergency reverse.
-8. **`EMOTION_DIZZY_PICKUP` (`6`)**: Triggered when **both** TCRT5000 sensors read empty air (`HIGH`) for `> 350ms` (robot grabbed/lifted off the desk). Immediately stops wheel servos, wobbles the neck gimbal, and renders **counter-rotating magenta spiral eyes only** (**no mouth and no spinning halo stars**).
+## LOCKED Pack Power Management (1.3.86 — DO NOT REGRESS)
 
----
+**Authority:** [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) §0 + this section. Changing any value below requires **explicit user authorization** and pack re-validation (battery-only, SoftAP web RC long spin, cliff escape, lift scared/dizzy). Historical 1.3.37 is the soft-boot ancestor; **1.3.86 is the current locked rail**.
 
-## Agent Directives & Technical Rules (DOs and DON'Ts)
+### Absolute bans (pack)
+- Never raise TFT BLK after motion/audio (`4→14` brightness jump → IP5306 reboot).
+- Never enable pack emotion cues / boot jingle / ack chirp (`PENBOT_CUES_ON_PACK = 0`).
+- Never run branded PSRAM welcome splash on pack (`BOOT_PACK_SKIP_WELCOME = 1`, `BOOT_PACK_LIGHT_WELCOME = 0`).
+- Never restore pack Wi‑Fi TX to 18–20 dBm.
+- Never stack amp + wheels + neck + bright TFT / full eye SPI on the same tick.
+- Never make back cliff share front’s `ADC_2_5db` path (pot max-CCW needs `ADC_11db`).
 
-### 1. FreeRTOS Core Separation (STRICT)
-- **Core 0 (`TaskCore0Network`):** Handles Wi-Fi connection, Captive Portal fallback (`PenBot-AI-Setup`), `ESPAsyncWebServer`, WebSocket JSON parsing, NVS `VoiceConfig` storage, and HTTPS AI API calls.
-- **Core 1 (`TaskCore1Hardware`):** Runs a deterministic `60Hz` (`16ms`) loop polling `TCRT5000` cliff/pickup states first, `VL53L0X` ToF distance second, updating `ESP32Servo` PWM with cubic easing (`easeValue`), and pushing the `240x240` PSRAM sprite to the `ST7789` screen.
-- **NO Cross-Core Race Conditions:** Core 0 and Core 1 must communicate exclusively via `cmdQueue` (`xQueueSend` / `xQueueReceive`) and `telemetryMutex` (`xSemaphoreTake`).
+### Locked constants (`firmware/include/config.h`)
+| Domain | Locked values |
+| :--- | :--- |
+| **BLK (flat)** | `TFT_BLK_DUTY_BAT == DRIVE == AUDIO == KEEPALIVE == BOOT_PACK == CUE* == **4**` |
+| **BLK hold** | `TFT_BLK_RAISE_HOLD_MS **2500**`; `PACK_POST_MOTION_CAP_MS **1200**`; `PACK_POST_MOTION_EYE_MS **2500**`; raise step **250** ms if ever climbing |
+| **Cues / boot** | `PENBOT_CUES_ON_PACK **0**`; `BOOT_PACK_SKIP_WELCOME **1**`; `BOOT_PACK_LIGHT_WELCOME **0**`; `BOOT_PACK_SKIP_AMP_BEEP **1**`; `BOOT_PACK_SKIP_GREETING **1**`; CPU **160** MHz |
+| **Wheels pack** | Power **44**; dual **34**; spin **30**; dual min travel **26**; SoftAP/STA hold **32/28/24**; sustain after **1600** ms → dual **24** / spin **20** / min **18**; manual mix cap **58** |
+| **Wi‑Fi TX pack** | Drive/neck **34** (8.5 dBm); idle **36**; join **44**; STA hold floor **40** — not 18–20 dBm |
+| **Eyes on drive** | `EYE_PERIOD_DRIVE_BAT_MS **140**`; sustain **220**; keep throttled through `gPostMotionEyeHold` |
+| **Cliff** | Front `ADC_2_5db` desk≤320; back `ADC_11db` pot-tuned (desk~600–700, trip `ref+280` / floor 900, D0 votes); front red → reverse hold; back red → forward hold; lift **1500** ms scared / **5000** ms dizzy |
+| **Rotate** | LEFT/RIGHT = one FWD + one REV; never stagger opposite-spin; never zero one half into a locked wheel |
 
-### 2. Power & Memory Safety Mandates
-- **PSRAM & Flash Allocation:** Always enable `-DBOARD_HAS_PSRAM`, `board_build.arduino.memory_type = dio_opi`, and `board_build.flash_mode = dio` in `platformio.ini` (supporting XMC Flash while enabling full 8MB Octal PSRAM) so the 115KB `240x240` 16-bit display sprite lives in the 8MB Octal PSRAM instead of exhausting internal SRAM.
-- **Servo Slew-Rate Limiting:** Never snap neck servos (`GPIO 37, 38`) instantaneously across wide angles; always interpolate via `easeValue()` to prevent current spikes on the MT3608 5V boost rail.
-- **Zero `delay()` in Tasks:** Never call blocking `delay()` inside `AsyncWebServer` callbacks. Use `vTaskDelay(pdMS_TO_TICKS(ms))` inside FreeRTOS tasks.
+### `setBacklightDuty` / drive invariants (`main.cpp`)
+- Pack: **instant dim only**; refuse raises while wheels/neck/audio/Wi‑Fi join/cap recharge/SoftAP client.
+- SoftAP clients use the same wheel radio-hold caps as house STA (long web RC must not run full dual/spin duty).
+- Dim BLK **before** `STBY` HIGH; release neck on wheel stop; stagger same-direction dual starts only (`WHEEL_STAGGER_MS` **70**).
 
-### 3. Web UI Parity & Mirroring Mandate (STRICT)
-- **Zero-Drift Rule:** The local preview files in `web-dashboard/` and the flashed LittleFS assets in `firmware/data/` MUST ALWAYS BE 100% IDENTICAL. What the user previews locally in their browser is guaranteed to be what is on the real robot once flashed.
-- **Automatic Sync Hook:** Whenever ANY edit is made to `web-dashboard/` (whether in `desktop/index.html`, `mobile/index.html`, or root `index.html`), agents MUST immediately run `python scripts/embed_web.py` to mirror all files into `firmware/data/`.
-- **Automatic Browser Responsiveness:** Mobile and Desktop UI are separated into dedicated folders (`mobile/` and `desktop/`). Routing between them is fully automatic based on screen width (`< 768px`) and mobile User-Agent. Do NOT add manual toggle buttons.
-- **Build Verification:** Always re-run `python -m platformio run --target buildfs` and `python -m platformio run` after web edits to verify the compiled LittleFS filesystem image contains the latest assets.
+## Build & Flash Commands
 
-### 4. Build & Flash Commands
 ```bash
-# 1. Mirror the latest web dashboard assets into LittleFS data folder
-python scripts/embed_web.py
-
-# 2. Compile C++ Firmware
-pio run
-
-# 3. Upload LittleFS Web Dashboard Image to ESP32-S3 Flash
-pio run --target uploadfs
-
-# 4. Upload Dual-Core Firmware to ESP32-S3
-pio run --target upload
+python scripts/embed_web.py                  # Mirror web-dashboard/ -> firmware/data/
+python -m platformio run                     # Compile firmware
+python -m platformio run --target buildfs    # Build LittleFS image (after web edits)
+python -m platformio device list             # Detect ESP32 port before flashing
+python -m platformio run --target uploadfs   # Flash LittleFS (user auth required)
+python -m platformio run --target upload     # Flash firmware (user auth required)
 ```
 
-### 5. Quick Push to `penzero00/pen-ai-bot`
-```bash
-git init
-git add AGENTS.md platformio.ini partitions_16MB.csv firmware/ web-dashboard/
-git commit -m "feat(monolith): finalize ESP32-S3 firmware, procedural eyes, battery HUD, and AI voice studio"
-git branch -M main
-git remote add origin https://github.com/penzero00/pen-ai-bot.git
-git push -u origin main
-```
+## On-Demand Skills (`.agents/skills/`) — Progressive Disclosure
+
+Load a skill **only** when the task touches its domain (do NOT preload all skills every turn):
+- `penbot-power-hardware`: Boot, battery power, ST7789/eye states (`EMOTION_*`, `drawBatteryHud`), FreeRTOS Core 0/1 IPC, PSRAM/Flash flags, motors/servo/audio locks, `INT_WDT`/`TASK_WDT` triage.
+- `penbot-wifi-ai-web`: `PenBot-Setup` SoftAP/STA invariants, `PENBOT_WIFI` diagnostics, NVS AI secrets, Copilot relay PAT setup, Web UI parity, release checklist.
+- `penbot-token-efficiency`: Bot-side LLM/STT/relay token tuning (`ai_voice.cpp`, `services/copilot-relay`, `recordAiUsage`) and multi-step execution efficiency.

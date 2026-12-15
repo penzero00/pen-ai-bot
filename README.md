@@ -11,9 +11,8 @@
 
 * **Embedded Web OS (No Cloud / No App Required):** Hosts a glassmorphic single-page control panel served directly from internal LittleFS (`http://192.168.4.1` or `http://penbot.local`). Includes live 60FPS Canvas facial mirror, interactive QR onboarding, RC motor control, AI voice tuner, and OTA firmware updater.
 * **Dual-Core FreeRTOS Partitioning:** Strict separation between time-critical Wi-Fi / WebSocket server operations (**Core 0**) and real-time 60Hz kinematics, procedural eye rendering, and sensor polling (**Core 1**).
-* **Dual-Sensor Spatial Awareness:**
-  * **Head Laser (VL53L0X ToF):** Mounted above the LCD screen in the head; pans horizontally with the neck gimbal.
-  * **Body Ultrasonic (HC-SR04):** Mounted in the front chassis; constantly monitors the robot's forward movement path.
+* **Forward Spatial Awareness:**
+  * **Body Ultrasonic (HC-SR04):** Mounted in the front chassis; constantly monitors the robot's forward movement path. Head VL53L0X laser is removed.
 * **Tabletop Safety & Kinematics:** 2x TCRT5000 IR sensors prevent edge falls (`SCARED` emergency reverse) and detect when the robot is lifted off the desk (`DIZZY` wheel safety shutdown).
 
 ---
@@ -25,15 +24,17 @@
 
 | Subsystem | Hardware Component | GPIO Pin(s) | Power Rail & Electrical Notes |
 | :--- | :--- | :--- | :--- |
-| **Face Display** | 1.3" IPS TFT (`ST7789` 240×240) | `SCK`: **12**, `MOSI`: **11**, `CS`: **10**, `DC`: **9**, `RST`: **13** | `3.3V` rail. Backlight (`BLK`) tied to `3.3V`. SPI DMA. |
-| **Ears (Mic)** | INMP441 / MSM261 I2S Mic | `SD`: **2**, `WS`: **42**, `SCK`: **41** | `3.3V` rail. `L/R` tied to `GND`. |
-| **Mouth (Amp)** | MAX98357A I2S Class-D Amp | `BCLK`: **16**, `LRC`: **17**, `DIN`: **18** | **5V Boost Rail** (Never power from ESP32 3.3V). |
-| **Touch Sensor** | Top Brass Standoff Screw | `TOUCH4`: **GPIO 4** | Internal ESP32-S3 hardware capacitive touch. |
-| **Head Laser (ToF)**| VL53L0X Laser Distance Sensor | `SDA`: **8**, `SCL`: **15** | `3.3V` rail. Mounted **above LCD in head** (pans with neck). |
-| **Body Ultrasonic** | HC-SR04 / HC-SR04P Ultrasonic | `TRIG`: **1**, `ECHO`: **5** | `3.3V` or `5V` rail. Mounted on **front of robot chassis**. |
-| **Cliff & Grab IR** | 2x Blue TCRT5000 IR Modules | Left `D0`: **6**, Right `D0`: **7** | `3.3V` rail. Single `HIGH` = Cliff. Both `HIGH > 350ms` = Picked up. |
-| **Drive Wheels** | 2x 360° Continuous Micro Servos | Left: **35**, Right: **36** | **5V Boost Rail** + `1000µF 16V` smoothing capacitor. |
-| **Neck Gimbal** | 1x 180° Micro Servo (Pan Only) | Neck Pan (X): **37** | **5V Boost Rail** + `1000µF 16V` capacitor (Panning only). |
+| **Face Display** | 1.3" IPS TFT (`ST7789` 240×240) | `SCK`: **17**, `MOSI`: **18**, `DC`: **39**, `RST`: **40**, `BLK`: **11** | `3.3V` rail. CS tied to GND on 7-pin modules. |
+| **Ears (Mic)** | INMP441 / MSM261 I2S Mic | `SD`: **4**, `WS`: **5**, `SCK`: **6** | Sound cluster with amp. `3.3V`. `L/R` → `GND`. |
+| **Mouth (Amp)** | MAX98357A I2S Class-D Amp | `BCLK`: **15**, `LRC`: **16**, `DIN`: **7** | Sound cluster **4/5/6/7/15/16**. **3.3V as built** for VIN. |
+| **Touch Sensor** | Top Brass Standoff Screw | `TOUCH2`: **GPIO 2** | Capacitive touch (moved off GPIO 4). |
+| **Head Laser (ToF)**| *(removed)* | GPIO **8** open; **41** reused | VL53L0X uninstalled. |
+| **Body Ultrasonic** | HC-SR04 / HC-SR04P Ultrasonic | `TRIG`: **1**, `ECHO`: **42** | `3.3V` or `5V`. Front chassis. |
+| **Cliff & Grab IR** | 2x TCRT5000 (RF + BL) | Front: **14**, Back: **8** | Both D0 analogRead, desk ~315 / cliff >320. Leave 41 and 47 open. |
+| **Battery / SoC** | IP5306 boost LED bar | *(no ADC)* | Pack level from booster LEDs. |
+| **Wake Name** | Fixed voice trigger | **Chuwi** | Model brand **penbot**. Aliases: chewy/chewey/cheewee. |
+| **Drive Wheels** | 2x N20 3V + DRV8833 | `AIN1/2`: **12/13**, `BIN1/2`: **10/9**, `STBY`: **48** | `VM`←battery +. **0.1µF+470µF** on VM. Neck 1000µF at servo; 10–22µF at boost. |
+| **Neck Gimbal** | 1x 180° Micro Servo (Pan Only) | Neck Pan: **21** | **5V boost** rail. |
 
 ---
 
@@ -116,6 +117,19 @@ python -m platformio run --target upload
 4. **Dashboard:** Configure home Wi-Fi credentials, adjust AI voice personas/pitch/rate, drive wheels via the virtual joystick, and perform OTA firmware updates wirelessly.
 
 ---
+
+## AI Provider Configuration
+
+Provider credentials are stored separately in ESP32 NVS and the dashboard exposes only configured/saved status. The selected provider remains the primary; failed requests can try other saved providers without changing that selection. Voice and text requests share this fallback behavior. Gemini uses its native API, Groq and other compatible providers use their respective configured chat endpoint, and Azure AI Foundry uses its own `/openai/v1/chat/completions` adapter with the `api-key` header and a configurable model/deployment name.
+
+The configured model/deployment is attempted first. When a provider reports a model-unavailable, rate-limit, or quota error, automatic model retry candidates are:
+
+- Gemini: configured model → `gemini-2.5-flash` → `gemini-2.0-flash-lite` → `gemini-flash-latest`
+- Groq: configured model → `llama-3.3-70b-versatile` → `llama-3.1-8b-instant`
+- OpenAI: configured model → `gpt-4.1-mini` → `gpt-4o-mini` → `gpt-4o`
+- DeepSeek: configured model → `deepseek-chat` → `deepseek-reasoner`
+
+Azure deployments and custom endpoints are not guessed; configure the deployment/model that exists on that provider. Other adapters without a provider-specific candidate list use only their configured model. Usage telemetry reports response token counts and only shows a limit percentage when real limit/remaining data is returned. GitHub Models is retired and is not included. GitHub Copilot is available only through the separate LAN-hosted `@microsoft/copilot-sdk` relay documented in `services/copilot-relay/README.md`; it is not a direct Copilot REST API. Azure AI Foundry and Copilot voice requests use the existing public Whisper STT helper, so microphone audio leaves the LAN for transcription.
 
 ## License
 
