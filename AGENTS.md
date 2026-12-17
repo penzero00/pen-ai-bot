@@ -1,6 +1,6 @@
 # pen-ai-bot (Cyber-Cube Mini) — Agent Core Spec
 
-ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`, wake name **Chuwi**, aliases `chewy`/`chewey`/`cheewee`). C++17 Arduino/FreeRTOS (**Core 0**: Wi-Fi/WS/AI/Audio, **Core 1**: 60Hz sensors/servos/`TFT_eSPI` eyes) + LittleFS Web OS (`web-dashboard/` mirrored to `firmware/data/`). Baseline: `PENBOT_FIRMWARE_VERSION >= 1.3.86` (power lock). Remote: `https://github.com/penzero00/pen-ai-bot.git` (`main`).
+ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`, wake name **Chuwi**, aliases `chewy`/`chewey`/`cheewee`). C++17 Arduino/FreeRTOS (**Core 0**: Wi-Fi/WS/AI/Audio, **Core 1**: 60Hz sensors/servos/`TFT_eSPI` eyes) + LittleFS Web OS (`web-dashboard/` mirrored to `firmware/data/`). Baseline: `PENBOT_FIRMWARE_VERSION >= 1.3.100` (power lock). Remote: `https://github.com/penzero00/pen-ai-bot.git` (`main`).
 
 ## Master Hardware Pinout (LOCKED)
 
@@ -42,12 +42,22 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 - **Serial Port & Flashing:** Never hard-code `COM5` or fixed ports; leave `upload_port` unset. Run `python -m platformio device list` first (`--upload-port <port>` per-run only if needed). Never flash without explicit user authorization.
 - **Changelog Discipline:** Sessions modifying firmware, web dashboard, or build/config MUST add `changelog/00XX_YYYY-MM-DD_HHMM_<topic>.md` (Date/Time+TZ, human-readable AI model, changes, verification) and index it in `CHANGELOG.md`.
 
-## LOCKED Pack Power Management (1.3.86 — DO NOT REGRESS)
+## LOCKED Pack Power Management (1.3.100 — DO NOT REGRESS)
 
-**Authority:** [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) §0 + this section. Changing any value below requires **explicit user authorization** and pack re-validation (battery-only, SoftAP web RC long spin, cliff escape, lift scared/dizzy). Historical 1.3.37 is the soft-boot ancestor; **1.3.86 is the current locked rail**.
+**Authority:** [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) §0 + this section. Changing any value below requires **explicit user authorization** and pack re-validation (battery-only, SoftAP web RC long spin, cliff escape, lift scared/dizzy). Historical 1.3.37 is the soft-boot ancestor; **1.3.100 is the current locked rail** (user-confirmed stable on battery 2026-12-17).
 
 ### Absolute bans (pack)
-- Never raise TFT BLK after motion/audio (`4→14` brightness jump → IP5306 reboot).
+- Never raise TFT BLK after motion/audio (`4→14` brightness jump → IP5306 reboot). Pack live loop: **hard-pin** `TFT_BLK_DUTY_BAT` only (no raise path, no 0↔4 flicker).
+- **Never use sign-only always-ON `digitalWrite`** (100% surge reboot). **Never use low-duty LEDC-only** (N20s die below breakaway). **Never use 60Hz frame-chop** (jerky + high peaks). Locked drive: **continuous ~1 kHz LEDC** with breakaway floor `WHEEL_BREAKAWAY_PCT` and pack ceiling `WHEEL_POWER_PCT_BAT`.
+- **Hard exclusivity:** amp/mic, neck servo, and N20s must never draw at the same time (`penbotMotionHold` / `penbotAudioHold` / `penbotEarBusy`).
+- **Web RC priority:** Active stick / recent drive timeout suppresses idle fidget; SoftAP connected alone does **not** kill random idle moves.
+- **Never SoftAP web dual with near-instant ease (0.88) and no micro-coast** (1.3.90 reboot). Pack SoftAP web: ease **0.55**, radio-hold duties, early sustain derate, micro-coast.
+- **L/R always equal:** never add per-wheel trim, match factors, or a start stagger on normal drive (`WHEEL_STAGGER_MS` / `_MANUAL` **0**, `WHEEL_R_REV_MATCH_PCT` **100**).
+- **Fixed motor LEDC channels:** `ledcAttachChannel` ch **2–5** (timers 1–2); ch0/timer 0 = BLK, timer 3 = neck servo. Never auto-pick channels or re-attach all four pins per drive edge; `motorPwmReclaim` re-attaches only a pin that lost its LEDC bus.
+- Never full-frame eye SPI while N20s are driven on pack. Exception: safety faces (scared/dizzy/angry) push on emotion change and every `EYE_SAFETY_PUSH_BAT_MS` **500** ms with the motors coasted (`STBY` low, `EYE_SAFETY_COAST_MS` **12**) for the push.
+- Web/manual drive **must** use breakaway floor **50%**. Idle, touch/lift reactions and cliff/wall escapes use the auto floor **42%** (`WHEEL_AUTO_BREAKAWAY_PCT`); never run them at web duty (5‑minute pack cut-off) or below ~40% (18–22% does not move the N20s).
+- Never block inside `writeEqualReverseDuty` (per-frame `vTaskDelay` slowed the Core 1 loop to ~18 Hz during escapes).
+- Back cliff pinned at rail ≥**4000** for **2500** ms while front reads desk = sensor fault → ignored until **600** ms below rail.
 - Never enable pack emotion cues / boot jingle / ack chirp (`PENBOT_CUES_ON_PACK = 0`).
 - Never run branded PSRAM welcome splash on pack (`BOOT_PACK_SKIP_WELCOME = 1`, `BOOT_PACK_LIGHT_WELCOME = 0`).
 - Never restore pack Wi‑Fi TX to 18–20 dBm.
@@ -60,16 +70,18 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 | **BLK (flat)** | `TFT_BLK_DUTY_BAT == DRIVE == AUDIO == KEEPALIVE == BOOT_PACK == CUE* == **4**` |
 | **BLK hold** | `TFT_BLK_RAISE_HOLD_MS **2500**`; `PACK_POST_MOTION_CAP_MS **1200**`; `PACK_POST_MOTION_EYE_MS **2500**`; raise step **250** ms if ever climbing |
 | **Cues / boot** | `PENBOT_CUES_ON_PACK **0**`; `BOOT_PACK_SKIP_WELCOME **1**`; `BOOT_PACK_LIGHT_WELCOME **0**`; `BOOT_PACK_SKIP_AMP_BEEP **1**`; `BOOT_PACK_SKIP_GREETING **1**`; CPU **160** MHz |
-| **Wheels pack** | Power **44**; dual **34**; spin **30**; dual min travel **26**; SoftAP/STA hold **32/28/24**; sustain after **1600** ms → dual **24** / spin **20** / min **18**; manual mix cap **58** |
+| **Wheels pack** | LEDC **1000** Hz, ch **2–5**; breakaway **50**; power **68**; dual **60**; spin **56**; SoftAP/STA hold **60/56/52**; sustain after **1400** ms → dual/spin/min **52/50/50**; micro-coast every **1400** ms × **70** ms; manual ease **0.55** / stagger **0**; mix cap **72**; plug coast **100/140** ms |
+| **Wheels auto** | Idle/touch/lift/escape floor **42** (`WHEEL_AUTO_BREAKAWAY_PCT`); auto max travel **42** / power **44** / max mix **48**; escape + auto reverse travel **42**; `WHEEL_R_REV_MATCH_PCT` **100**; `WHEEL_STAGGER_MS` **0**; escape-only `WHEEL_STAGGER_SAFE_MS` **40** |
 | **Wi‑Fi TX pack** | Drive/neck **34** (8.5 dBm); idle **36**; join **44**; STA hold floor **40** — not 18–20 dBm |
-| **Eyes on drive** | `EYE_PERIOD_DRIVE_BAT_MS **140**`; sustain **220**; keep throttled through `gPostMotionEyeHold` |
+| **Eyes on drive** | `EYE_PERIOD_DRIVE_BAT_MS **220**`; sustain **280**; keep throttled through `gPostMotionEyeHold`; safety-face push **500** ms with **12** ms motor coast |
 | **Cliff** | Front `ADC_2_5db` desk≤320; back `ADC_11db` pot-tuned (desk~600–700, trip `ref+280` / floor 900, D0 votes); front red → reverse hold; back red → forward hold; lift **1500** ms scared / **5000** ms dizzy |
 | **Rotate** | LEFT/RIGHT = one FWD + one REV; never stagger opposite-spin; never zero one half into a locked wheel |
 
 ### `setBacklightDuty` / drive invariants (`main.cpp`)
 - Pack: **instant dim only**; refuse raises while wheels/neck/audio/Wi‑Fi join/cap recharge/SoftAP client.
 - SoftAP clients use the same wheel radio-hold caps as house STA (long web RC must not run full dual/spin duty).
-- Dim BLK **before** `STBY` HIGH; release neck on wheel stop; stagger same-direction dual starts only (`WHEEL_STAGGER_MS` **70**).
+- Dim BLK **before** `STBY` HIGH; release neck before wheels; both wheels start together on normal drive (only cliff/wall escape staggers, `WHEEL_STAGGER_SAFE_MS` **40**, non-blocking).
+- `writeMotorPair`: continuous LEDC; pack hard-ceiling `WHEEL_POWER_PCT_BAT`; breakaway floor `WHEEL_BREAKAWAY_PCT` unless `allowSoft` (auto moves and escapes carry their own 42% floor from `setWheels`).
 
 ## Build & Flash Commands
 

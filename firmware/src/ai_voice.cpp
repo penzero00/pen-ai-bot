@@ -3342,7 +3342,8 @@ void TaskAiVoice(void* /*arg*/) {
     }
 
     if (listenNowFlag && !capturing && !linkCheckReq &&
-        listenArmMs != 0 && (int32_t)(millis() - listenArmMs) >= 0) {
+        listenArmMs != 0 && (int32_t)(millis() - listenArmMs) >= 0 &&
+        !penbotMotionHold() && !penbotAudioHold()) {
       listenNowFlag = false;
       capturing = true;
       forced = true;
@@ -3354,8 +3355,9 @@ void TaskAiVoice(void* /*arg*/) {
       aiSetPhase("record", nullptr, nullptr);
       Serial.println("[AI] Listen now.");
     } else if (listenNowFlag && (linkCheckReq || listenArmMs == 0 ||
-                                 (int32_t)(millis() - listenArmMs) < 0)) {
-      listenNowFlag = false;  // ignore forced listen during boot check
+                                 (int32_t)(millis() - listenArmMs) < 0 ||
+                                 penbotMotionHold() || penbotAudioHold())) {
+      listenNowFlag = false;  // ignore forced listen during boot/motion/audio
     }
 
     int16_t chunk[256];
@@ -3396,13 +3398,11 @@ void TaskAiVoice(void* /*arg*/) {
 
       // Mic only records voice for commands when house Wi-Fi is online (or
       // when explicitly triggered via double-tap / dashboard Listen).
-      // Never record/broadcast ambient sounds while offline or while wheels move.
+      // Never record while offline, while wheels/servo move, or while amp owns rail.
       // No idle AI talk — speech only after user voice / web inject.
       const bool micArmed = !linkCheckReq && listenArmMs != 0 && (int32_t)(millis() - listenArmMs) >= 0;
-      const bool wheelsMovingNow =
-          (globalTelemetry.wheelLeftSpeed != 0 || globalTelemetry.wheelRightSpeed != 0);
       if (!allow || !listening || !houseWifiUp() || !micArmed || penbotEarBusy() ||
-          (!inConvo && wheelsMovingNow)) {
+          penbotMotionHold() || penbotAudioHold() || penbotCueHold()) {
         voiceRun = 0;
         quietRun = 0;
         continue;
@@ -3442,6 +3442,16 @@ void TaskAiVoice(void* /*arg*/) {
       continue;
     }
 
+    // Abort in-flight capture if wheels/servo/amp take the pack rail.
+    if (penbotMotionHold() || penbotAudioHold() || penbotCueHold()) {
+      capturing = false;
+      forced = false;
+      penbotMicKeepFull(false);
+      voiceRun = 0;
+      quietRun = 0;
+      recN = 0;
+      continue;
+    }
     for (size_t i = 0; i < n && recN < kMax; i++) rec[recN++] = chunk[i];
     if (voiced) {
       silenceN = 0;

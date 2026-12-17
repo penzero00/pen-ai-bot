@@ -108,6 +108,8 @@ void penbotEndAudio();
 bool penbotAudioHold();
 // True while a local emotion cue owns the speaker (face stays lit, just dim).
 bool penbotCueHold();
+// True while N20s or neck servo own the pack rail (mic/amp must stay off).
+bool penbotMotionHold();
 
 void talkSay(const char* text);
 // AI replies: provider voice. Silent when the cloud voice is unavailable.

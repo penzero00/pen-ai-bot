@@ -1,15 +1,35 @@
 # Working Power Management Reference
 
-## 0. LOCKED CURRENT STABLE — **1.3.86** (DO NOT REGRESS)
+## 0. LOCKED CURRENT STABLE — **1.3.100** (DO NOT REGRESS)
 
-**This section is authoritative for live firmware.** Historical §1–9 below explain *why* (1.3.37 soft-boot ancestor + emotion-cue regressions). Agents must maintain **1.3.86** values unless the user explicitly authorizes a change **and** re-validates on battery-only pack.
+**This section is authoritative for live firmware.** Historical §1–9 below explain *why* (1.3.37 soft-boot ancestor + emotion-cue regressions). Agents must maintain **1.3.100** values unless the user explicitly authorizes a change **and** re-validates on battery-only pack.
 
 | Item | Locked value |
 | :--- | :--- |
-| **Current lock build** | **1.3.86** — flat pack BLK, SoftAP web-RC sustain derate, cliff hold escape |
+| **Current lock build** | **1.3.100** — user-confirmed stable on battery (2026-12-17): fixed motor LEDC channels, equal L/R duty, 42% auto/escape floor, safety face during escape |
 | Soft-boot ancestor | **1.3.37** (skip splash / no cue amp on pack) |
 | Spec pointers | `AGENTS.md` → **LOCKED Pack Power Management**; skill `penbot-power-hardware` |
-| Changelogs | `0040`–`0047` (BLK / cold boot / web-RC / cliff / flat BLK) |
+| Changelogs | `0061` (safety face + escape), `0060` (equal duty + auto floor), `0058` (fixed LEDC channels + back cliff guard), `0051` (smooth LEDC + exclusivity), `0050` (frame-chop lesson), `0049` (PWM lessons), `0040`–`0048` (BLK / web-RC) |
+
+### 0.0 Exact surge / dead-wheel / jerk bugs (must never return)
+
+| Bad path | Result |
+| :--- | :--- |
+| Sign-only `digitalWrite` (always FULL ON) | Wheels work; **100%** dual current → pack surge reboot |
+| Low-duty LEDC PWM only (1.3.87) | Pack quieter; N20s **below breakaway** → wheels dead |
+| 60Hz Bresenham frame-chop (1.3.88) | Average capped; **jerky** motion + high peak pulses; still reboots if rails overlap |
+| Amp/mic + wheels + neck overlap | Sudden pack spike → IP5306 reboot |
+| Running continuous LEDC below breakaway (~30–40%) | N20s dead / barely move (1.3.92 over-correction) |
+| Full-frame eye SPI while N20s run | 3V3 SPI + VM dual → pack collapse |
+| Auto-picked `ledcAttach` channels + re-attach on every drive edge (1.3.95) | AIN1 shared BLK's timer; channels reshuffled → wheels worked only sometimes |
+| Per-wheel trim / `WHEEL_R_REV_MATCH_PCT` 115 / 50 ms right-wheel start stagger | L/R unequal; right wheel lagged or felt slow |
+| Idle fidget / roam / touch / lift moves run as `manualDrive=true` (web duty 50–56%) | Full pack switched off within 5 minutes idle |
+| Escape reverse capped at 18–22% | Below N20 stiction at 1 kHz → robot never left the red zone |
+| Blocking `vTaskDelay` per frame in `writeEqualReverseDuty` | Core 1 loop ~18 Hz during escapes |
+| All eye pushes blocked while wheels hot | Scared/dizzy face only appeared after the escape ended |
+| Back cliff pinned at 4095 mid-run | Permanent false red zone until reboot |
+
+**Locked fix (1.3.100):** continuous **~1 kHz LEDC** on fixed channels **2–5**; web/manual breakaway floor **50%**; idle/touch/lift/escape floor **42%** (`WHEEL_AUTO_BREAKAWAY_PCT`, passed with `allowSoft`); identical L/R duty and simultaneous start; SoftAP cruise ≥ breakaway with ease/micro-coast; **hard exclusivity**; eye SPI frozen while wheels hot on pack **except** safety faces, which push with the motors coasted.
 
 ### 0.1 Flat pack backlight (no brightness spike → reboot)
 
@@ -40,14 +60,29 @@
 
 | Constant | Value |
 | :--- | :--- |
-| `WHEEL_POWER_PCT_BAT` | **44** |
-| `WHEEL_DUAL_POWER_PCT_BAT` / `SPIN` | **34** / **30** |
-| SoftAP **or** STA hold | **32** / dual **28** / spin **24** |
-| Sustain after **1600** ms dual/spin | dual **24** / spin **20** / min travel **18** |
-| `WHEEL_MANUAL_MIX_CAP_BAT` | **58** |
+| `MOT_PWM_HZ` | **1000** |
+| Motor LEDC channels | `MOT_LEDC_CH_*` **2 / 3 / 4 / 5** (timers 1–2); ch0 = BLK, timer 3 = servo; attach once at boot |
+| `WHEEL_BREAKAWAY_PCT` (web/manual floor) | **50** |
+| `WHEEL_POWER_PCT_BAT` | **68** |
+| `WHEEL_DUAL_POWER_PCT_BAT` / `SPIN` | **60** / **56** |
+| SoftAP **or** STA hold | **60** / dual **56** / spin **52** |
+| Sustain after **1400** ms dual/spin | dual **52** / spin **50** / min travel **50** |
+| SoftAP micro-coast | every **1400** ms × **70** ms (manual included) |
+| Manual ease / stagger | **0.55** / **0** ms |
+| Plug-reverse coast | **100** / dual **140** ms on pack |
+| `WHEEL_MANUAL_MIX_CAP_BAT` | **72** |
+| Per-wheel min travel (L/R, FWD/REV) | **50** each — identical |
+| `WHEEL_AUTO_BREAKAWAY_PCT` (idle / touch / lift / escape floor) | **42** |
+| `WHEEL_AUTO_MAX_TRAVEL_PCT` / `POWER` / `MAX_MIX` | **42** / **44** / **48** |
+| `WHEEL_AUTO_REV_TRAVEL_PCT` / `WHEEL_ESCAPE_TRAVEL_PCT_BAT` | **42** / **42** (soft ramp from 12) |
+| `WHEEL_R_REV_MATCH_PCT` | **100** |
+| `WHEEL_STAGGER_MS` / `WHEEL_STAGGER_SAFE_MS` | **0** / **40** (escape only, non-blocking) |
+| Eye push while driving | `EYE_PERIOD_DRIVE_BAT_MS` **220** / sustain **280**; safety face every **500** ms with **12** ms motor coast |
+| L/R equality | No trim, no match factor, both wheels start together |
 | Opposite-spin | Never stagger one wheel; LEFT/RIGHT = FWD+REV |
+| Exclusivity | `penbotMotionHold` blocks mic/amp; audio/ear blocks wheels; neck released before drive |
 
-SoftAP phone clients **must** get radio-hold caps (not full dual/spin). Long pedal holds derate after 1.6 s.
+SoftAP phone clients **must** get radio-hold caps (not full dual/spin). Long pedal holds derate after 1.4 s. **1.3.90 lesson:** ease 0.88 with no micro-coast on SoftAP dual = reboot. Idle, touch, lift and escape moves must call `setWheels(..., manualDrive=false, ...)` so they never run at web duty.
 
 ### 0.4 Wi‑Fi TX (pack)
 
@@ -61,10 +96,13 @@ Drive/neck **34** (8.5 dBm), idle **36**, join **44**, STA hold floor **40**. **
 | Back GPIO 8 | `ADC_11db` pot-tuned (desk ~600–700); **not** front’s 2.5dB path |
 | Single-edge red zone | **Hold** escape while still red: front → reverse, back → forward; re-arm after desk clear |
 | Both red | **1.5 s** → scared; **5 s** → dizzy + opposite wheel spin |
+| Safety face timing | Scared/dizzy/angry face is drawn when it triggers (motors coasted for the push), not after the escape ends |
+| Escape drive | **42%** equal L/R (`WHEEL_ESCAPE_TRAVEL_PCT_BAT`), soft ramp, no blocking delay in the escape write |
+| Back sensor fault | Rail ≥**4000** for **2500** ms while front = desk → back ignored; re-trusted after **600** ms below rail (`CLIFF_BACK_STUCK_RUN_MS` / `CLIFF_BACK_FAULT_CLEAR_MS`) |
 
 ### 0.6 Validation before any power/BLK/wheel/TX change
 
-Battery-only, charger unplugged: (1) cold boot SoftAP, (2) long continuous web FWD/REV/rotate ≥30 s, (3) front/back cliff hold escape, (4) lift scared then dizzy, (5) confirm **no** brightness jump before any reboot.
+Battery-only, charger unplugged: (1) cold boot SoftAP, (2) long continuous web FWD/REV/rotate ≥30 s, (3) front/back cliff hold escape, (4) lift scared then dizzy, (5) confirm **no** brightness jump before any reboot, (6) idle soak ≥20 min with random moves (pack must not switch off), (7) wall red zone: scared face appears while it backs away, (8) straight FWD/REV tracks without one wheel lagging.
 
 ---
 

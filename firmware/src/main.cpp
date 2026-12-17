@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "esp32-hal-periman.h"
 #include <math.h>
 
 #include <Arduino.h>
@@ -87,47 +88,121 @@ static inline bool penbotUsbRail(void) {
 #endif
 }
 
-// DRV8833 IN/IN drive: proven digitalWrite pairing (1.3.37 / changelog 0003 /
-// wheel_diag_main). 20 kHz low-duty PWM starved 3V N20 motors below breakaway
-// voltage; staggered dual start (WHEEL_STAGGER_MS) + STBY on-demand + 1000uF VM
-// cap absorbs inrush cleanly without LEDC channel conflicts.
-static void motorPwmAttach(void) {
-  pinMode(PIN_MOT_AIN1, OUTPUT);
-  pinMode(PIN_MOT_AIN2, OUTPUT);
-  pinMode(PIN_MOT_BIN1, OUTPUT);
-  pinMode(PIN_MOT_BIN2, OUTPUT);
-  digitalWrite(PIN_MOT_AIN1, LOW);
-  digitalWrite(PIN_MOT_AIN2, LOW);
-  digitalWrite(PIN_MOT_BIN1, LOW);
-  digitalWrite(PIN_MOT_BIN2, LOW);
+// DRV8833 IN/IN high-floor LEDC drive (1.3.89).
+// History:
+//  - Sign-only digitalWrite (always FULL ON) → wheels worked, pack surge reboot.
+//  - Low-duty LEDC (1.3.87) → pack OK, N20s below breakaway (dead).
+//  - 60Hz Bresenham frame-chop (1.3.88) → capped average, but jerky + high peaks.
+// Fix: continuous ~1 kHz LEDC with breakaway floor + pack ceiling, plus hard
+// exclusivity vs amp/mic/servo so rails never stack on IP5306.
+static bool gMotorPinsReady = false;
+
+static void motorCoastPair(uint8_t pinIn1, uint8_t pinIn2) {
+  if (!gMotorPinsReady) {
+    pinMode(pinIn1, OUTPUT);
+    pinMode(pinIn2, OUTPUT);
+    digitalWrite(pinIn1, LOW);
+    digitalWrite(pinIn2, LOW);
+    return;
+  }
+  ledcWrite(pinIn1, 0);
+  ledcWrite(pinIn2, 0);
 }
 
-// +duty = INx1 HIGH, -duty = INx2 HIGH, 0 = both LOW (coast).
-static void writeMotorPair(uint8_t pinIn1, uint8_t pinIn2, int signedDuty) {
-  if (signedDuty == 0) {
-    digitalWrite(pinIn1, LOW);
-    digitalWrite(pinIn2, LOW);
-  } else if (signedDuty > 0) {
-    digitalWrite(pinIn2, LOW);
-    digitalWrite(pinIn1, HIGH);
-  } else {
-    digitalWrite(pinIn1, LOW);
-    digitalWrite(pinIn2, HIGH);
+// Fixed LEDC channels: ch0/timer0 = TFT BLK (5 kHz), ch2-5/timers 1-2 = N20
+// (1 kHz), timer 3 = ESP32Servo neck (50 Hz). Auto-picked channels put AIN1 on
+// BLK's timer and re-attaching on every drive edge reshuffled them.
+static const uint8_t kMotorPins[4] = {PIN_MOT_AIN1, PIN_MOT_AIN2, PIN_MOT_BIN1,
+                                      PIN_MOT_BIN2};
+static const uint8_t kMotorCh[4] = {MOT_LEDC_CH_AIN1, MOT_LEDC_CH_AIN2,
+                                    MOT_LEDC_CH_BIN1, MOT_LEDC_CH_BIN2};
+
+static bool motorPinAttach(uint8_t i) {
+  const bool ok = ledcAttachChannel(kMotorPins[i], MOT_PWM_HZ, MOT_PWM_BITS,
+                                    kMotorCh[i]);
+  ledcWrite(kMotorPins[i], 0);
+  if (!ok) {
+    Serial.printf("[Motor] LEDC attach FAILED GPIO%u ch%u\n",
+                  (unsigned)kMotorPins[i], (unsigned)kMotorCh[i]);
   }
+  return ok;
+}
+
+static void motorPwmAttach(void) {
+  bool ok = true;
+  for (uint8_t i = 0; i < 4; i++) ok = motorPinAttach(i) && ok;
+  gMotorPinsReady = true;
+  if (ok) Serial.println("[Motor] LEDC ch2-5 @1kHz attached");
+}
+
+// Re-attach only pins that actually lost their LEDC bus (never reshuffle).
+static void motorPwmReclaim(void) {
+  if (!gMotorPinsReady) {
+    motorPwmAttach();
+    return;
+  }
+  for (uint8_t i = 0; i < 4; i++) {
+    if (perimanGetPinBusType(kMotorPins[i]) != ESP32_BUS_TYPE_LEDC) {
+      Serial.printf("[Motor] GPIO%u lost LEDC -> reattach\n",
+                    (unsigned)kMotorPins[i]);
+      motorPinAttach(i);
+    }
+  }
+}
+
+// signedDuty magnitude 0..MOT_PWM_MAX → continuous LEDC duty. + = INx1, - = INx2.
+// allowSoft: cliff/wall escape may stay below breakaway (intentional soft pulse).
+// Normal drive always lifts to WHEEL_BREAKAWAY_PCT so N20s actually move (1.3.93).
+static void writeMotorPair(uint8_t pinIn1, uint8_t pinIn2, int signedDuty,
+                           bool allowSoft = false) {
+  if (!gMotorPinsReady) {
+    motorPwmAttach();
+  }
+  if (signedDuty == 0) {
+    motorCoastPair(pinIn1, pinIn2);
+    return;
+  }
+
+  int mag = abs(signedDuty);
+  if (mag > MOT_PWM_MAX) mag = MOT_PWM_MAX;
+  int pct = (mag * 100 + (MOT_PWM_MAX / 2)) / MOT_PWM_MAX;
+  if (pct < 1) pct = 1;
+
+  const bool pack = !penbotUsbRail();
+  if (pack) {
+    if (pct > (int)WHEEL_POWER_PCT_BAT) pct = (int)WHEEL_POWER_PCT_BAT;
+    if (!allowSoft && pct < (int)WHEEL_BREAKAWAY_PCT)
+      pct = (int)WHEEL_BREAKAWAY_PCT;
+  } else if (pct > (int)WHEEL_POWER_PCT_USB) {
+    pct = (int)WHEEL_POWER_PCT_USB;
+  }
+  mag = (pct * MOT_PWM_MAX) / 100;
+  if (mag < 1) mag = 1;
+  if (mag > MOT_PWM_MAX) mag = MOT_PWM_MAX;
+
+  const uint8_t drivePin = (signedDuty > 0) ? pinIn1 : pinIn2;
+  const uint8_t idlePin = (signedDuty > 0) ? pinIn2 : pinIn1;
+  ledcWrite(idlePin, 0);
+  ledcWrite(drivePin, (uint32_t)mag);
 }
 
 // Hold DRV8833 off ASAP — floating AIN/BIN + STBY floating HIGH spins a wheel at boot.
 static void holdMotorsOff(void) {
   pinMode(PIN_MOT_STBY, OUTPUT);
   digitalWrite(PIN_MOT_STBY, LOW);
-  pinMode(PIN_MOT_AIN1, OUTPUT);
-  pinMode(PIN_MOT_AIN2, OUTPUT);
-  pinMode(PIN_MOT_BIN1, OUTPUT);
-  pinMode(PIN_MOT_BIN2, OUTPUT);
-  digitalWrite(PIN_MOT_AIN1, LOW);
-  digitalWrite(PIN_MOT_AIN2, LOW);
-  digitalWrite(PIN_MOT_BIN1, LOW);
-  digitalWrite(PIN_MOT_BIN2, LOW);
+  if (gMotorPinsReady) {
+    motorCoastPair(PIN_MOT_AIN1, PIN_MOT_AIN2);
+    motorCoastPair(PIN_MOT_BIN1, PIN_MOT_BIN2);
+  } else {
+    pinMode(PIN_MOT_AIN1, OUTPUT);
+    pinMode(PIN_MOT_AIN2, OUTPUT);
+    pinMode(PIN_MOT_BIN1, OUTPUT);
+    pinMode(PIN_MOT_BIN2, OUTPUT);
+    digitalWrite(PIN_MOT_AIN1, LOW);
+    digitalWrite(PIN_MOT_AIN2, LOW);
+    digitalWrite(PIN_MOT_BIN1, LOW);
+    digitalWrite(PIN_MOT_BIN2, LOW);
+  }
 }
 
 static void penbotParkBootPinsEarly(void) {
@@ -1186,6 +1261,12 @@ static bool capRechargingNow() {
   return u != 0 && (int32_t)(millis() - u) < 0;
 }
 
+bool penbotMotionHold() {
+  return gWheelsActiveNow || gNeckActiveNow ||
+         (gCapRechargeUntilMs != 0 &&
+          (int32_t)(millis() - gCapRechargeUntilMs) < 0);
+}
+
 void penbotBeginAudio() {
   disableBrownoutDetector();
   // Reference-counted: voice and a cue can briefly overlap in the callers'
@@ -1203,7 +1284,7 @@ void penbotBeginAudio() {
   // On battery, allow up to 900ms so wheel/neck stop + cap recharge finish cleanly.
   const uint32_t t0 = millis();
   while ((gWheelsActiveNow || gNeckActiveNow || (pack && capRechargingNow())) &&
-         (millis() - t0) < (pack ? 900u : 550u)) {
+         (millis() - t0) < (pack ? 1200u : 550u)) {
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   vTaskDelay(pdMS_TO_TICKS(pack ? 100 : 40));
@@ -3050,19 +3131,43 @@ static uint16_t readBackCliffRaw11Median() {
   return s[n / 2];
 }
 
-static uint16_t readBackCliffAdc() {
+static uint16_t readBackCliffAdc(bool frontOnDesk) {
   // Back TCRT5000 D0 on GPIO 8 (ADC1_CH7), ADC_11db — pot max-CCW desk is
   // ~600–700 raw; cliff / lost reflection pulls toward rail. Super-sensitive
   // trip just above learned desk ref so red-zone fires early.
   const uint16_t raw11 = readBackCliffRaw11Median();
   gBackCliffRaw11 = raw11;
-  if (gBackCliffStuckHigh) {
-    // Only suppress true rail-stuck; clear as soon as it leaves the rail.
-    if (raw11 < (uint16_t)CLIFF_BACK_STUCK_HIGH) {
-      gBackCliffStuckHigh = false;
-    } else {
-      return (uint16_t)CLIFF_BACK_SCALE_DESK;
+  const uint32_t now = millis();
+  static uint32_t railSince = 0;
+  static uint32_t offRailSince = 0;
+  const bool onRail = raw11 >= (uint16_t)CLIFF_BACK_STUCK_HIGH;
+  if (onRail && frontOnDesk) {
+    offRailSince = 0;
+    if (railSince == 0) railSince = now ? now : 1;
+    if (!gBackCliffStuckHigh &&
+        (now - railSince) >= (uint32_t)CLIFF_BACK_STUCK_RUN_MS) {
+      gBackCliffStuckHigh = true;
+      Serial.printf("[Cliff] BL GPIO%d stuck at rail (%u) %lums while front=desk "
+                    "-> back sensor ignored until it reads desk\n",
+                    PIN_CLIFF_BACK_L, (unsigned)raw11,
+                    (unsigned long)(now - railSince));
     }
+  } else {
+    railSince = 0;
+  }
+  if (gBackCliffStuckHigh) {
+    if (!onRail) {
+      if (offRailSince == 0) offRailSince = now ? now : 1;
+      if ((now - offRailSince) >= (uint32_t)CLIFF_BACK_FAULT_CLEAR_MS) {
+        gBackCliffStuckHigh = false;
+        offRailSince = 0;
+        Serial.printf("[Cliff] BL GPIO%d recovered (%u) -> back sensor trusted\n",
+                      PIN_CLIFF_BACK_L, (unsigned)raw11);
+      }
+    } else {
+      offRailSince = 0;
+    }
+    if (gBackCliffStuckHigh) return (uint16_t)CLIFF_BACK_SCALE_DESK;
   }
   uint16_t trip11 =
       (uint16_t)min((int)CLIFF_BACK_TRIP_CEIL,
@@ -3258,8 +3363,9 @@ void TaskCore1Hardware(void *pvParameters) {
   digitalWrite(PIN_MOT_STBY, LOW);
   Serial.printf(
       "[Core 1] DRV8833 ready (AIN1=%d AIN2=%d BIN1=%d BIN2=%d STBY=%d, "
-      "IN/IN invL=%d invR=%d).\n",
+      "LEDC %dHz maxDuty=%d%% breakaway=%d%% invL=%d invR=%d).\n",
       PIN_MOT_AIN1, PIN_MOT_AIN2, PIN_MOT_BIN1, PIN_MOT_BIN2, PIN_MOT_STBY,
+      (int)MOT_PWM_HZ, (int)WHEEL_POWER_PCT_BAT, (int)WHEEL_BREAKAWAY_PCT,
       MOT_INVERT_LEFT, MOT_INVERT_RIGHT);
   Serial.flush();
   if (packBoot) vTaskDelay(pdMS_TO_TICKS(80));
@@ -3363,33 +3469,18 @@ void TaskCore1Hardware(void *pvParameters) {
 
   auto setBacklightDuty = [&](uint8_t duty, bool actionCtx = true) {
     (void)actionCtx;
-    static uint32_t lastBlkRaiseMs = 0;
-    // On battery, clamp to cruise. Instant dim is always OK; raises are gated.
-    const uint8_t batCap = (uint8_t)TFT_BLK_DUTY_BAT;
-    if (!onUsbPower() && duty > batCap) {
-      duty = batCap;
+    // Pack hard lock (1.3.90): BLK is *always* TFT_BLK_DUTY_BAT after eyes-on.
+    // Never raise, never dip to 0 in the live loop — 0→4 / 4→N looks like the
+    // "sudden brightness" flash that precedes an IP5306 reboot.
+    if (!onUsbPower()) {
+      duty = (uint8_t)TFT_BLK_DUTY_BAT;
+      if (duty == backlightDuty) return;
+      backlightDuty = duty;
+      ledcWrite(PIN_TFT_BLK, backlightDuty);
+      return;
     }
     if (duty == backlightDuty) return;
-    if (!onUsbPower() && duty > backlightDuty) {
-      // Pack hard rule: never raise BLK while any heavy rail is warm.
-      // Flat BAT==DRIVE (4) means this path is a no-op in 1.3.86+; if BAT is
-      // ever raised again, climb stays +1 and glacially slow only when idle.
-      if (capRechargingNow()) return;
-      if (gWheelsActiveNow || gNeckActiveNow || gNeckPowerShedNow) return;
-      if (penbotAudioHold() || penbotEarBusy() || penbotCueHold()) return;
-      if (gWifiConnecting || gWifiJoinQuietLoads) return;
-      if ((int32_t)(millis() - blkRaiseHoldUntil) < 0) return;
-      // SoftAP web RC still loads 3V3 — do not climb BLK on pack with a client.
-      if (WiFi.softAPgetStationNum() > 0) return;
-      const uint32_t nowBlk = millis();
-      const uint32_t stepMs = (uint32_t)TFT_BLK_PACK_RAISE_STEP_MS;
-      if ((nowBlk - lastBlkRaiseMs) < stepMs) return;
-      lastBlkRaiseMs = nowBlk;
-      const uint8_t nextDuty = (uint8_t)(backlightDuty + 1u);
-      backlightDuty = (nextDuty > duty) ? duty : nextDuty;
-    } else {
-      backlightDuty = duty;  // dim / equal: immediate
-    }
+    backlightDuty = duty;
     ledcWrite(PIN_TFT_BLK, backlightDuty);
   };
 
@@ -3415,6 +3506,7 @@ void TaskCore1Hardware(void *pvParameters) {
     digitalWrite(PIN_SERVO_NECK_PAN, LOW); // 0 mA hold current when idle
     neckAttached = false;
     gNeckActiveNow = false;
+    motorPwmReclaim();
     if (!onUsbPower()) {
       noteCapRechargeWindow(500u);
       noteBlkRaiseHold(TFT_BLK_RAISE_HOLD_MS);
@@ -3466,8 +3558,7 @@ void TaskCore1Hardware(void *pvParameters) {
     digitalWrite(PIN_MOT_STBY, on ? HIGH : LOW);
   };
 
-  // PWM on the DRV8833 IN pins — see writeMotorPair() above. Duty magnitude is
-  // what makes WHEEL_*_PCT_BAT / WHEEL_*_PCT_BAT_WIFI_HOLD actually apply.
+  // Continuous high-floor LEDC — duty magnitude → PWM%; breakaway floor moves N20s.
 
   int holdDutyL = 0;
   int holdDutyR = 0;
@@ -3544,12 +3635,11 @@ void TaskCore1Hardware(void *pvParameters) {
     setMotorEnable(true);
     holdDutyL = MOT_INVERT_LEFT ? dutyL : -dutyL;
     holdDutyR = staggerRight ? 0 : (MOT_INVERT_RIGHT ? dutyR : -dutyR);
-    writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, holdDutyL);
-    // Pack: always stagger the second wheel on escape (never slam both at once).
-    if (!onUsbPower() && !staggerRight) {
-      vTaskDelay(pdMS_TO_TICKS(WHEEL_STAGGER_SAFE_MS));
-    }
-    writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, holdDutyR);
+    // Escape carries its own floor/cap (WHEEL_ESCAPE_TRAVEL_PCT_BAT). Start
+    // stagger comes from the caller's staggerRight window — no blocking delay
+    // here (a 40 ms delay every frame slowed the whole sensor loop to ~18 Hz).
+    writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, holdDutyL, true);
+    writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, holdDutyR, true);
   };
 
   auto writeStopMotors = [&]() {
@@ -3568,8 +3658,10 @@ void TaskCore1Hardware(void *pvParameters) {
 
   // Soft dual-wheel DRV8833 drive: ease + stagger on pack to limit 1S sag.
   // equalRevLock: obstacle/scare — both wheels reverse identically (no yaw).
+  // softAutoReverse=false: auto dual-reverse uses the normal auto floor
+  // instead of the soft (sub-breakaway) escape pulse — for idle fidgets.
   auto setWheels = [&](int8_t leftMix, int8_t rightMix, bool manualDrive,
-                       bool equalRevLock) {
+                       bool equalRevLock, bool softAutoReverse = true) {
     static float softScaleL = 0.0f;
     static float softScaleR = 0.0f;
     static float softRevTravel = 0.0f;
@@ -3579,12 +3671,21 @@ void TaskCore1Hardware(void *pvParameters) {
     static int8_t prevDirR = 0;
     static uint32_t coastUntilMs = 0;
     static uint32_t dualDriveSinceMs = 0;
+    static uint32_t sustainCoastUntilMs = 0;
+    static uint32_t nextSustainCoastMs = 0;
+    static bool wasDrivingBat = false;
 
     const bool usb = onUsbPower();
-    // Respect capacitor recharge window after speaker/neck before non-emergency wheel start.
-    if (penbotAudioHold() || (!usb && !equalRevLock && !gWheelsActiveNow && capRechargingNow())) {
+    // Hard exclusivity: amp/mic/cue own the rail → wheels stay off (cliff escape
+    // may abort a cue first in the dispatch path). Never stack N20 + MAX98357A.
+    if (penbotAudioHold() || penbotEarBusy() || penbotCueHold() ||
+        (!usb && !equalRevLock && !gWheelsActiveNow && capRechargingNow())) {
       leftMix = 0;
       rightMix = 0;
+    }
+    // Servo vs wheels: shed neck before any non-zero drive.
+    if ((leftMix != 0 || rightMix != 0) && neckAttached) {
+      releaseNeck();
     }
     leftMix = (int8_t)constrain((int)leftMix, -100, 100);
     rightMix = (int8_t)constrain((int)rightMix, -100, 100);
@@ -3613,7 +3714,11 @@ void TaskCore1Hardware(void *pvParameters) {
         ((reqDirL != 0 && prevDirL != 0 && reqDirL != prevDirL) ||
          (reqDirR != 0 && prevDirR != 0 && reqDirR != prevDirR))) {
       const bool dualPlug = (reqDirL != 0 && reqDirR != 0);
-      coastUntilMs = millis() + (usb ? 40u : (dualPlug ? 80u : 55u));
+      const uint32_t plugMs =
+          usb ? (uint32_t)WHEEL_PLUG_COAST_MS_USB
+              : (dualPlug ? (uint32_t)WHEEL_PLUG_COAST_DUAL_MS_BAT
+                          : (uint32_t)WHEEL_PLUG_COAST_MS_BAT);
+      coastUntilMs = millis() + plugMs;
       softScaleL = 0.0f;
       softScaleR = 0.0f;
       softRevTravel = 0.0f;
@@ -3669,7 +3774,7 @@ void TaskCore1Hardware(void *pvParameters) {
         rightMix = (int8_t)((rightMix > 0) ? mag : -mag);
       }
       // Purposeful dual reverse (scare/roam-back): matched REV together.
-      if (leftMix < 0 && rightMix < 0) {
+      if (softAutoReverse && leftMix < 0 && rightMix < 0) {
         if (!dualWasActive) {
           dualStaggerUntil = millis() + (usb ? 0u : (uint32_t)WHEEL_STAGGER_SAFE_MS);
         }
@@ -3702,39 +3807,75 @@ void TaskCore1Hardware(void *pvParameters) {
       rightMix = (int8_t)((rightMix > 0) ? mag : -mag);
     }
 
-    // Stagger same-direction dual starts on pack. Opposite-spin / in-place
-    // rotate must drive BOTH wheels together — staggering one half leaves a
-    // locked wheel that strips the gearbox.
+    // Stagger same-direction dual starts on pack (auto only; manual stagger=0).
+    // Opposite-spin must never stagger — locked wheel strips the gearbox.
     if (!usb && dual && !dualWasActive && !oppositeSpin) {
-      dualStaggerUntil = millis() + (uint32_t)WHEEL_STAGGER_MS;
+      const uint32_t stagMs = manualDrive ? (uint32_t)WHEEL_STAGGER_MS_MANUAL
+                                          : (uint32_t)WHEEL_STAGGER_MS;
+      if (stagMs > 0) dualStaggerUntil = millis() + stagMs;
+      else dualStaggerUntil = 0;
     }
     dualWasActive = dual;
     const bool staggerRight =
-        dual && !oppositeSpin && !usb &&
+        dual && !oppositeSpin && !usb && dualStaggerUntil != 0 &&
         (int32_t)(millis() - dualStaggerUntil) < 0;
 
     const bool driving = (leftMix != 0) || (rightMix != 0);
-    if (driving) disableBrownoutDetector();
+    if (driving) {
+      disableBrownoutDetector();
+      if (!wasDrivingBat) motorPwmReclaim();
+    }
+    wasDrivingBat = driving;
     setWifiDriveLoad(!usb && driving);
     setCpuDriveLoad(!usb && driving);
 
-    // Track continuous dual/spin time for long web-RC derate.
+    // Track continuous dual/spin time for long web-RC derate + micro-coast.
     if (!usb && dual && driving) {
-      if (dualDriveSinceMs == 0) dualDriveSinceMs = millis();
+      if (dualDriveSinceMs == 0) {
+        dualDriveSinceMs = millis();
+        nextSustainCoastMs =
+            dualDriveSinceMs + (uint32_t)WHEEL_SUSTAIN_COAST_EVERY_MS;
+      }
     } else {
       dualDriveSinceMs = 0;
+      nextSustainCoastMs = 0;
+      sustainCoastUntilMs = 0;
     }
     const uint32_t dualHeldMs =
         (dualDriveSinceMs != 0) ? (millis() - dualDriveSinceMs) : 0;
     const bool sustainCruise =
         !usb && dual &&
         dualHeldMs >= (uint32_t)WHEEL_SUSTAIN_DERATE_MS;
+    // Brief coast pulses during long dual/spin so VM bulk recovers. Pack web
+    // RC must soak too (continuous dual without coasts reboots IP5306).
+    const bool allowSustainCoast =
+        !usb && dual && driving && !equalRevLock &&
+        (!manualDrive || (WHEEL_SUSTAIN_COAST_MANUAL != 0));
+    if (allowSustainCoast && nextSustainCoastMs != 0 &&
+        (int32_t)(millis() - nextSustainCoastMs) >= 0) {
+      sustainCoastUntilMs = millis() + (uint32_t)WHEEL_SUSTAIN_COAST_MS;
+      nextSustainCoastMs =
+          millis() + (uint32_t)WHEEL_SUSTAIN_COAST_EVERY_MS;
+    }
+    const bool sustainCoasting =
+        allowSustainCoast && sustainCoastUntilMs != 0 &&
+        (int32_t)(millis() - sustainCoastUntilMs) < 0;
 
     // Soft scale 0→1 on start; STOP cuts immediately (and drops STBY).
-    if (leftMix == 0) softScaleL = 0.0f;
-    else softScaleL = easeValue(softScaleL, 1.0f, ease);
-    if (rightMix == 0 || staggerRight) softScaleR = 0.0f;
-    else softScaleR = easeValue(softScaleR, 1.0f, ease);
+    // Micro-coast keeps softScale so resume is smooth (no re-stagger/inrush).
+    // Never zero softScaleR during stagger — that left the right wheel dead
+    // after stagger ended (ramp from 0 looked "stuck"). Hold scale, skip write.
+    if (!sustainCoasting) {
+      if (leftMix == 0) softScaleL = 0.0f;
+      else softScaleL = easeValue(softScaleL, 1.0f, ease);
+      if (rightMix == 0) softScaleR = 0.0f;
+      else if (!staggerRight)
+        softScaleR = easeValue(softScaleR, 1.0f, ease);
+    }
+    // When right joins after stagger, match left immediately.
+    if (!staggerRight && dual && !oppositeSpin && softScaleR < softScaleL) {
+      softScaleR = softScaleL;
+    }
     // Spins share one scale so both halves ramp identically.
     if (oppositeSpin) {
       const float s = max(softScaleL, softScaleR);
@@ -3748,16 +3889,22 @@ void TaskCore1Hardware(void *pvParameters) {
                               : WHEEL_L_REV_MIN_TRAVEL_PCT;
     int minR = (rightMix >= 0) ? WHEEL_R_FWD_MIN_TRAVEL_PCT
                                : WHEEL_R_REV_MIN_TRAVEL_PCT;
+    // Web/manual keeps the full breakaway floor; idle + sensor-triggered moves
+    // run on a lower floor so unattended pack time is not spent at web duty.
+    const int floorPct = manualDrive ? (int)WHEEL_BREAKAWAY_PCT
+                                     : (int)WHEEL_AUTO_BREAKAWAY_PCT;
     if (!manualDrive) {
+      minL = max(minL, floorPct);
+      minR = max(minR, floorPct);
       minL = min(minL, (int)WHEEL_AUTO_MAX_TRAVEL_PCT);
       minR = min(minR, (int)WHEEL_AUTO_MAX_TRAVEL_PCT);
-      powerPct = min(powerPct, (int)WHEEL_AUTO_POWER_PCT);
+      powerPct = min(max(powerPct, floorPct), (int)WHEEL_AUTO_POWER_PCT);
     }
-    // SoftAP phone dashboard and/or house STA: same radio-hold wheel caps.
-    // (Previously only STA got the hold — SoftAP-only RC kept full duty and
-    // brownout-rebooted on long continuous spin.)
+    // SoftAP phone dashboard, house STA, or any pack manual stick: radio-hold
+    // wheel caps (web RC without a counted SoftAP client still browns pack).
     const bool radioHeavy =
-        !usb && (gHomeWifiConnected || WiFi.softAPgetStationNum() > 0);
+        !usb && (manualDrive || gHomeWifiConnected ||
+                 WiFi.softAPgetStationNum() > 0);
     if (radioHeavy) {
       powerPct = min(powerPct, (int)WHEEL_POWER_PCT_BAT_WIFI_HOLD);
     }
@@ -3785,7 +3932,10 @@ void TaskCore1Hardware(void *pvParameters) {
     // (asymmetric FWD/REV mins were starving one wheel on turns).
     if (oppositeSpin) {
       int spinMin = min(minL, minR);
-      if (!manualDrive) spinMin = min(spinMin, (int)WHEEL_AUTO_MAX_TRAVEL_PCT);
+      if (!manualDrive) {
+        spinMin = max(spinMin, floorPct);
+        spinMin = min(spinMin, (int)WHEEL_AUTO_MAX_TRAVEL_PCT);
+      }
       if (spinMin < 8) spinMin = 8;
       minL = minR = spinMin;
     }
@@ -3795,15 +3945,19 @@ void TaskCore1Hardware(void *pvParameters) {
 
     int dutyL = 0;
     int dutyR = 0;
+    // Once a half is commanded, keep travel floor at breakaway (do not scale
+    // the min with softScale — that left early frames below stiction).
     if (softScaleL >= 0.04f && leftMix != 0) {
       const int pL = max(1, (int)lroundf((float)powerPct * softScaleL));
-      const int mL = max(1, (int)lroundf((float)minL * softScaleL));
-      dutyL = mixToSignedDuty(leftMix, pL, mL);
+      const int mL = usb ? max(1, (int)lroundf((float)minL * softScaleL))
+                         : max(minL, floorPct);
+      dutyL = mixToSignedDuty(leftMix, max(pL, mL), mL);
     }
     if (softScaleR >= 0.04f && rightMix != 0 && !staggerRight) {
       const int pR = max(1, (int)lroundf((float)powerPct * softScaleR));
-      const int mR = max(1, (int)lroundf((float)minR * softScaleR));
-      dutyR = mixToSignedDuty(rightMix, pR, mR);
+      const int mR = usb ? max(1, (int)lroundf((float)minR * softScaleR))
+                         : max(minR, floorPct);
+      dutyR = mixToSignedDuty(rightMix, max(pR, mR), mR);
     }
     // Final spin balance: identical absolute duty on both halves.
     if (oppositeSpin && dutyL != 0 && dutyR != 0) {
@@ -3811,17 +3965,25 @@ void TaskCore1Hardware(void *pvParameters) {
       dutyL = (dutyL > 0) ? mag : -mag;
       dutyR = (dutyR > 0) ? mag : -mag;
     }
-
     if (dutyL == 0 && dutyR == 0) {
       writeStopMotors();
+    } else if (sustainCoasting) {
+      // Cap soak pulse — STBY low briefly, keep gWheelsActive so audio stays blocked.
+      holdDutyL = 0;
+      holdDutyR = 0;
+      writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, 0);
+      writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, 0);
+      setMotorEnable(false);
+      gWheelsActiveNow = true;
     } else {
       if (!usb) setBacklightDuty(TFT_BLK_DUTY_DRIVE_BAT); // dim BEFORE STBY goes HIGH
       gWheelsActiveNow = true;
       setMotorEnable(true);
       holdDutyL = MOT_INVERT_LEFT ? -dutyL : dutyL;
       holdDutyR = MOT_INVERT_RIGHT ? -dutyR : dutyR;
-      writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, holdDutyL);
-      writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, holdDutyR);
+      // Auto moves already carry their own (lower) floor — don't re-lift.
+      writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, holdDutyL, !manualDrive);
+      writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, holdDutyR, !manualDrive);
     }
   };
 
@@ -4014,7 +4176,7 @@ void TaskCore1Hardware(void *pvParameters) {
     const bool audioBusy = penbotAudioHold() || penbotEarBusy() || penbotCueHold();
     if (networkReady) {
       frontAdc = readCliffAdcMedian(PIN_CLIFF_FRONT_R);
-      backAdc = readBackCliffAdc();
+      backAdc = readBackCliffAdc(frontAdc <= (uint16_t)CLIFF_ADC_DESK_MAX);
     }
     // gpio_get_level (not digitalRead) so periman keeps ADC on GPIO 14 / 8.
     const uint8_t cliffFrontRaw = (uint8_t)gpio_get_level((gpio_num_t)PIN_CLIFF_FRONT_R);
@@ -4701,6 +4863,8 @@ void TaskCore1Hardware(void *pvParameters) {
         rightMix = (int8_t)TOUCH_SPIN_SPEED;
       }
 
+      // Web stick owns wheels only while the user is driving (or recent stick
+      // timeout). SoftAP connected alone must NOT kill idle fidget/roam.
       const bool canAutonomize =
           cliffSafetyArmed && !userDriving && !touched && !touchSpinning &&
           (nowMs > userEmotionUntil) && (nowMs > touchHappyUntil) &&
@@ -5252,16 +5416,25 @@ void TaskCore1Hardware(void *pvParameters) {
       wheelMode = WHEEL_STOP;
     }
     // Exclusive wheel dispatch — one mode only, no mixing.
-    // Speech and N20s never overlap (pack OCP). If a table-edge emergency needs
-    // the wheels while a cue is playing, abort the cue first so amp + N20s
-    // never draw concurrently on pack.
+    // Hard rule on pack: amp/mic, neck servo, and N20s never draw together.
+    // If a table-edge emergency needs the wheels while a cue is playing, abort
+    // the cue first so amp + N20s never stack.
     if (powerLock && (cliffAdvancing || reversing)) {
       if (penbotCueHold()) gCueAbort = true;
-      if (!penbotAudioHold()) {
+      if (!penbotAudioHold() && !penbotEarBusy()) {
         powerLock = false;
         cueMotionHoldUntil = 0;
       }
     }
+    // Any wheel command sheds the neck first (setWheels also releases).
+    const bool wantWheels =
+        wheelMode != WHEEL_STOP &&
+        (cliffAdvancing || reversing || wheelMode == WHEEL_MANUAL ||
+         wheelMode == WHEEL_EQUAL_REVERSE || wheelMode == WHEEL_EQUAL_FORWARD ||
+         wheelMode == WHEEL_DIZZY_KICK || wheelMode == WHEEL_FIDGET ||
+         wheelMode == WHEEL_TOUCH_SPIN);
+    if (wantWheels && gNeckActiveNow) releaseNeck();
+
     if (powerLock) {
       writeStopMotors();
       releaseNeck();
@@ -5275,7 +5448,7 @@ void TaskCore1Hardware(void *pvParameters) {
       case WHEEL_EQUAL_FORWARD:
         if (cliffAdvancing) {
           // Back-left cliff: matched forward onto the desk.
-          setWheels((int8_t)CLIFF_ESCAPE_SPEED, (int8_t)CLIFF_ESCAPE_SPEED, true,
+          setWheels((int8_t)CLIFF_ESCAPE_SPEED, (int8_t)CLIFF_ESCAPE_SPEED, false,
                     false);
           break;
         }
@@ -5284,7 +5457,7 @@ void TaskCore1Hardware(void *pvParameters) {
           break;
         }
         // Idle roam / path creep: both forward together.
-        setWheels((int8_t)IDLE_ROAM_SPEED, (int8_t)IDLE_ROAM_SPEED, true,
+        setWheels((int8_t)IDLE_ROAM_SPEED, (int8_t)IDLE_ROAM_SPEED, false,
                   false);
         break;
       case WHEEL_STOP:
@@ -5296,14 +5469,15 @@ void TaskCore1Hardware(void *pvParameters) {
         setWheels(leftMix, rightMix, true, false);
         break;
       case WHEEL_FIDGET:
-        // Idle N20 nibbles: treat as manual so DRV8833 STBY + duty leave deadband.
-        setWheels(leftMix, rightMix, true, false);
+        // Idle nibbles + touch/lift reactions: auto floor
+        // (WHEEL_AUTO_BREAKAWAY_PCT), not web duty.
+        setWheels(leftMix, rightMix, false, false, false);
         break;
       case WHEEL_TOUCH_SPIN:
-        setWheels(leftMix, rightMix, true, false);
+        setWheels(leftMix, rightMix, false, false, false);
         break;
       case WHEEL_DIZZY_KICK:
-        setWheels(leftMix, rightMix, true, false);
+        setWheels(leftMix, rightMix, false, false, false);
         break;
       default:
         writeStopMotors();
@@ -5396,8 +5570,8 @@ void TaskCore1Hardware(void *pvParameters) {
         (neckMoving ||
          fabsf(smoothPan - (float)NECK_PAN_CENTER) > NECK_RELEASE_SETTLE_DEG);
 
-    // Pack BLK policy: FLAT duty (BAT==DRIVE==AUDIO==KEEPALIVE). Instant dim
-    // only; never schedule a brightness climb after motion (that spike reboots).
+    // Pack BLK policy: absolute flat BAT (setBacklightDuty hard-pins). USB only
+    // may cruise. Never climb after motion — that brightness flash reboots pack.
     {
       static bool wasHeavyMotion = false;
       static uint32_t postMotionEyeUntil = 0;
@@ -5416,21 +5590,14 @@ void TaskCore1Hardware(void *pvParameters) {
       gPostMotionEyeHold =
           !onUsb && postMotionEyeUntil != 0 &&
           (int32_t)(nowMs - postMotionEyeUntil) < 0;
-      const bool blkHold =
-          !onUsb && ((int32_t)(nowMs - blkRaiseHoldUntil) < 0 || packSettling ||
-                     gWifiConnecting || powerLock || heavyMotion);
-      // Pack: one flat duty forever. USB: normal cruise when idle.
-      const uint8_t packDuty = (uint8_t)TFT_BLK_DUTY_BAT;
-      const uint8_t cruise = onUsb ? TFT_BLK_DUTY_USB : packDuty;
-      if (penbotCueHold() && onUsb) {
-        setBacklightDuty(TFT_BLK_DUTY_CUE);
-      } else if (powerLock || gWifiConnecting || packSettling) {
-        setBacklightDuty(onUsb ? cruise : packDuty);
-      } else if (heavyMotion || blkHold) {
-        setBacklightDuty(onUsb ? TFT_BLK_DUTY_DRIVE_BAT : packDuty);
+      if (onUsb) {
+        if (penbotCueHold()) setBacklightDuty(TFT_BLK_DUTY_CUE);
+        else if (heavyMotion || powerLock)
+          setBacklightDuty(TFT_BLK_DUTY_DRIVE_BAT);
+        else
+          setBacklightDuty(TFT_BLK_DUTY_USB, false);
       } else {
-        // Keepalive duty == BAT on pack → no pulse spike. USB keeps cruise.
-        setBacklightDuty(cruise, false);
+        setBacklightDuty(TFT_BLK_DUTY_BAT, false);
       }
     }
     setCpuDriveLoad(!onUsb && wheelsMoving);
@@ -5530,13 +5697,34 @@ void TaskCore1Hardware(void *pvParameters) {
     // Same rule while the radio is joining/associating: a 115KB PSRAM->SPI push
     // every 80ms on top of a Wi-Fi TX burst is what tips the pack rail over.
     const bool radioStaging = (gWifiConnecting || gWifiJoinQuietLoads);
+    // Pack: never stack 115KB PSRAM→SPI eye push with live N20s (3V3 + VM).
+    const bool wheelsHot =
+        !onUsb && (wheelsMoving || gWheelsActiveNow);
+    // Scared/dizzy/angry must show WHILE the escape runs, not after the wheels
+    // stop. Coast the N20s for the push (STBY low) so SPI never stacks on a
+    // live motor; setWheels re-asserts duty on the next frame.
+    static int lastEyeEmotion = -1;
+    static uint32_t lastSafetyPushMs = 0;
+    const bool safetyPushDue =
+        wheelsHot && safetyFace && !faceOverlay && !powerLock &&
+        ((int)activeCmd.emotion != lastEyeEmotion ||
+         (nowMs - lastSafetyPushMs) >= (uint32_t)EYE_SAFETY_PUSH_BAT_MS);
     const bool pushEyes =
-        !radioStaging &&
+        !radioStaging && (!wheelsHot || safetyPushDue) &&
         (faceOverlay || !powerLock || (onUsb && penbotCueHold())) &&
-        ((lastEyePushMs == 0) || ((nowMs - lastEyePushMs) >= eyePeriodMs) ||
+        (safetyPushDue || (lastEyePushMs == 0) ||
+         ((nowMs - lastEyePushMs) >= eyePeriodMs) ||
          (!packSettling && faceOverlay));
     if (pushEyes) {
       lastEyePushMs = nowMs;
+      if (safetyPushDue) {
+        lastSafetyPushMs = nowMs;
+        writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, 0);
+        writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, 0);
+        setMotorEnable(false);
+        vTaskDelay(pdMS_TO_TICKS(EYE_SAFETY_COAST_MS));
+      }
+      lastEyeEmotion = (int)activeCmd.emotion;
       if (activeCmd.showPairingQr) {
         char qrTarget[64];
         snprintf(qrTarget, sizeof(qrTarget), "WIFI:S:%s;T:WPA;P:%s;;",
@@ -5553,11 +5741,7 @@ void TaskCore1Hardware(void *pvParameters) {
         renderProceduralEyes(activeCmd.emotion, frameTick, batteryPct, lookX,
                              batteryValid, batteryCharging);
       }
-      if (holdDutyL != 0 || holdDutyR != 0) {
-        setMotorEnable(true);
-        writeMotorPair(PIN_MOT_AIN1, PIN_MOT_AIN2, holdDutyL);
-        writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, holdDutyR);
-      }
+      // Never re-assert motors on the same tick as a full-frame SPI push.
     }
 
     // I. Telemetry

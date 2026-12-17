@@ -59,8 +59,8 @@
 #define PENBOT_MODEL_VERSION   "penbot v1"
 #define PENBOT_WAKE_NAME       "Chuwi"
 #define PENBOT_FIRMWARE_NAME   "PenBot Core Multi-Provider AI"
-#define PENBOT_FIRMWARE_VERSION "1.3.86"
-#define PENBOT_FIRMWARE_RELEASE "pack flat BLK — no brightness spike / reboot"
+#define PENBOT_FIRMWARE_VERSION "1.3.100"
+#define PENBOT_FIRMWARE_RELEASE "scared face shows during escape; escape reverse actually moves"
 
 // 1.3.37 had NO cue sequencer. Emotion sounds + post-cue power experiments are
 // commented out / gated off. Keep at 0 forever unless re-validating cues on pack.
@@ -122,6 +122,8 @@
 #define CLIFF_BACK_CLEAR_HYST    120   // clear only after clearly back on desk
 #define CLIFF_BACK_STUCK_HIGH    4000  // true 3.3V rail only
 #define CLIFF_BACK_STUCK_CLEAR   3500
+#define CLIFF_BACK_STUCK_RUN_MS  2500  // rail this long while front=desk → sensor fault, ignore back
+#define CLIFF_BACK_FAULT_CLEAR_MS 600  // must read below rail this long to re-trust back
 #define CLIFF_BACK_D0_AS_CLIFF   1     // gpio HIGH also votes cliff (fast edge)
 #define CLIFF_BACK_11DB_MV       3100
 #define CLIFF_BACK_25DB_MV       1250
@@ -191,9 +193,18 @@
 // Invert so FWD = AIN2 (GPIO 13) HIGH, REV = AIN1 (GPIO 12) HIGH.
 #define MOT_INVERT_LEFT     1
 #define MOT_INVERT_RIGHT    0
-#define MOT_PWM_HZ          20000
+// Duty scale for mix math (0..MOT_PWM_MAX). Drive path uses continuous
+// high-floor LEDC PWM (1.3.89): smooth torque, pack-capped duty (never 100%),
+// breakaway floor so N20s actually move. Do NOT regress to sign-only full-ON
+// or low-duty LEDC, and do NOT use 60Hz frame-chop (jerky + high peak).
+#define MOT_PWM_HZ          1000
 #define MOT_PWM_BITS        8
 #define MOT_PWM_MAX         ((1 << MOT_PWM_BITS) - 1)
+#define MOT_LEDC_CH_AIN1    2   // timer 1 (ch0 = BLK timer 0, servo = timer 3)
+#define MOT_LEDC_CH_AIN2    3
+#define MOT_LEDC_CH_BIN1    4   // timer 2
+#define MOT_LEDC_CH_BIN2    5
+#define WHEEL_BREAKAWAY_PCT 50  // min continuous duty% when moving on pack (N20 stiction)
 // Legacy aliases: forward-leg pins (AIN1 / BIN1). Prefer PIN_MOT_* in new code.
 #define PIN_SERVO_WHEEL_L   PIN_MOT_AIN1
 #define PIN_SERVO_WHEEL_R   PIN_MOT_BIN1
@@ -217,18 +228,23 @@
 #define WALL_REV_SPEED      18  // Soft equal reverse (must move, not slam)
 #define WALL_REV_PAUSE_MS   900
 // Pack escape travel — dual N20 reverse is the worst VM surge.
-#define WHEEL_AUTO_REV_TRAVEL_PCT  22
-#define WHEEL_ESCAPE_TRAVEL_PCT_BAT 18
+// 1.3.100: 18–22% at 1 kHz never broke N20 stiction, so wall/cliff escapes
+// did not move. Escape now uses the auto floor (still below web duty).
+#define WHEEL_AUTO_REV_TRAVEL_PCT  42
+#define WHEEL_ESCAPE_TRAVEL_PCT_BAT 42
 // Autonomy wheel motion: gentle bit-by-bit. 2.0 revs is a NEVER-EXCEED cap,
 // not a target — normal actions are a small fraction of one turn.
 #define WHEEL_AUTO_MAX_REVS        2.0f
 #define WHEEL_AUTO_NIBBLE_REVS_MIN 0.18f
 #define WHEEL_AUTO_NIBBLE_REVS_MAX 0.45f
 #define WHEEL_SERVO_FULL_RPM       55   // ~SG90 continuous at full travel
-#define WHEEL_AUTO_MAX_MIX         28
-#define WHEEL_AUTO_MAX_TRAVEL_PCT  28
-#define WHEEL_AUTO_POWER_PCT       26
-#define WHEEL_R_REV_MATCH_PCT  115
+// Idle/auto nibbles must reach breakaway or random moves look dead on pack.
+// 1.3.99: idle + sensor/touch-triggered moves run at 42% (web stays 50%+).
+#define WHEEL_AUTO_BREAKAWAY_PCT   42
+#define WHEEL_AUTO_MAX_MIX         48
+#define WHEEL_AUTO_MAX_TRAVEL_PCT  42
+#define WHEEL_AUTO_POWER_PCT       44
+#define WHEEL_R_REV_MATCH_PCT  100  // equal L/R on escape reverse (was 115)
 #define CLIFF_REV_SPEED     WALL_REV_SPEED
 #define NAV_SECTOR_PAN_DELTA_DEG  25  // stay inside 65° right / 135° left
 #define NAV_SCAN_SETTLE_MS        300
@@ -329,32 +345,42 @@
 #define WHEEL_R_FWD_US      420
 #define WHEEL_R_REV_US      1200
 #define WHEEL_R_NEUTRAL_US  800
-// Soft PWM travel caps — N20s on battery via DRV8833; keep inrush within
-// what the VM bulk (470µF + 0.1µF) can absorb (STBY on-demand + staggered start).
-#define WHEEL_POWER_PCT_BAT      44
-#define WHEEL_POWER_PCT_USB      62
-#define WHEEL_DUAL_POWER_PCT_BAT 34  // both N20s — leave deadband, shed neck first
-#define WHEEL_SPIN_POWER_PCT_BAT 30  // opposite-spin stall is worst-case
-#define WHEEL_DUAL_MIN_TRAVEL_PCT 26
-// Long web-RC holds: after this ms of continuous dual/spin, cruise lower so
-// IP5306/LDO survive SoftAP + eyes without sudden reboot.
-#define WHEEL_SUSTAIN_DERATE_MS           1600
-#define WHEEL_DUAL_SUSTAIN_PCT_BAT        24
-#define WHEEL_SPIN_SUSTAIN_PCT_BAT        20
-#define WHEEL_DUAL_SUSTAIN_MIN_TRAVEL_PCT 18
-#define WHEEL_MANUAL_MIX_CAP_BAT          58  // web pedals still move, less VM heat
-// Ease factor per ~16ms frame (1.0 = instant). Battery ramps gently.
-#define WHEEL_EASE_BAT           0.10f
-#define WHEEL_EASE_MANUAL_BAT    0.32f  // still responsive; softer inrush on pack
-#define WHEEL_EASE_USB           0.28f
-#define WHEEL_EASE_SAFE          0.22f  // cliff/wall reverse — still soft, actually moves
-// When both wheels leave standstill on pack, start left first (VM bulk).
-#define WHEEL_STAGGER_MS         70
+// Soft PWM travel caps — N20s on battery via DRV8833 LEDC; keep inrush within
+// what the VM bulk can absorb (STBY on-demand + staggered start + exclusivity).
+// 1.3.93: breakaway must be high enough to move; SoftAP surge limited by ease/
+// stagger/micro-coast — NOT by running below breakaway (that made wheels dead).
+#define WHEEL_POWER_PCT_BAT      68  // max continuous duty%; never 100%
+#define WHEEL_POWER_PCT_USB      82
+#define WHEEL_DUAL_POWER_PCT_BAT 60  // both N20s continuous duty%
+#define WHEEL_SPIN_POWER_PCT_BAT 56  // opposite-spin continuous duty%
+#define WHEEL_DUAL_MIN_TRAVEL_PCT 50 // >= breakaway continuous floor
+// Long web-RC holds: cruise near breakaway (not below) + micro-coast for soak.
+#define WHEEL_SUSTAIN_DERATE_MS           1400
+#define WHEEL_DUAL_SUSTAIN_PCT_BAT        52
+#define WHEEL_SPIN_SUSTAIN_PCT_BAT        50
+#define WHEEL_DUAL_SUSTAIN_MIN_TRAVEL_PCT 50
+#define WHEEL_MANUAL_MIX_CAP_BAT          72
+// Periodic micro-coast so VM bulk recharges (pack SoftAP web needs this).
+#define WHEEL_SUSTAIN_COAST_EVERY_MS      1400
+#define WHEEL_SUSTAIN_COAST_MS            70
+#define WHEEL_SUSTAIN_COAST_MANUAL        1  // web RC: brief soak, not chop
+// Ease factor per ~16ms frame (1.0 = instant). Soft enough for pack, firm for move.
+#define WHEEL_EASE_BAT           0.16f
+#define WHEEL_EASE_MANUAL_BAT    0.55f
+#define WHEEL_EASE_USB           0.35f
+#define WHEEL_EASE_SAFE          0.25f
+// Same-direction dual stagger (auto only). Manual/web = 0 — staggering the
+// right half with softScaleR=0 left the right wheel looking permanently stuck.
+#define WHEEL_STAGGER_MS         0   // 1.3.99: L/R start together (50 ms lag veered short idle moves)
+#define WHEEL_STAGGER_MS_MANUAL  0
 #define WHEEL_STAGGER_SAFE_MS    40
-#define WHEEL_L_FWD_MIN_TRAVEL_PCT  28
-#define WHEEL_L_REV_MIN_TRAVEL_PCT  28
-#define WHEEL_R_FWD_MIN_TRAVEL_PCT  30
-#define WHEEL_R_REV_MIN_TRAVEL_PCT  30
+#define WHEEL_L_FWD_MIN_TRAVEL_PCT  50
+#define WHEEL_L_REV_MIN_TRAVEL_PCT  50
+#define WHEEL_R_FWD_MIN_TRAVEL_PCT  50
+#define WHEEL_R_REV_MIN_TRAVEL_PCT  50// Pack plug-reverse coast (sudden stick flip) — dual plug is worst surge.
+#define WHEEL_PLUG_COAST_MS_BAT       100
+#define WHEEL_PLUG_COAST_DUAL_MS_BAT  140
+#define WHEEL_PLUG_COAST_MS_USB       40
 // Pack-safe TX (1.3.70/71): SoftAP+STA + eyes already load 3V3; 18–20 dBm
 // join/idle was re-introduced in 1.3.76 and trips IP5306/LDO on battery.
 #define WIFI_TX_DRIVE_BAT_QDBM   34  // 8.5 dBm while N20s pull pack
@@ -378,10 +404,11 @@
 #define WIFI_REBOOT_AFTER_SAVE_MS      2200
 // Once linked, never let drive/voice/neck TX cuts drop SoftAP+STA.
 #define WIFI_TX_HOLD_QDBM        40  // 10 dBm floor while house STA is up
-// Soften pack wheel inrush when SoftAP client and/or house STA are up (web RC).
-#define WHEEL_POWER_PCT_BAT_WIFI_HOLD 32
-#define WHEEL_DUAL_POWER_PCT_BAT_WIFI_HOLD 28
-#define WHEEL_SPIN_POWER_PCT_BAT_WIFI_HOLD 24
+// Soften pack wheel duty when SoftAP client and/or house STA are up.
+// Keep >= breakaway so web RC still moves; surge limited by ease/stagger/coast.
+#define WHEEL_POWER_PCT_BAT_WIFI_HOLD 60
+#define WHEEL_DUAL_POWER_PCT_BAT_WIFI_HOLD 56
+#define WHEEL_SPIN_POWER_PCT_BAT_WIFI_HOLD 52
 #define NECK_FREEZE_WHILE_WHEELS_BAT true
 #define NECK_FREEZE_DURING_WIFI_JOIN_BAT true
 #define NECK_FREEZE_DURING_AUDIO_BAT true
@@ -426,7 +453,8 @@
 #define PENBOT_CHARGE_WHILE_OFF    0
 #define PENBOT_CHARGE_BOOT_SLEEP_MS  0
 // Stop wheels if no fresh motion packet arrives (phone drop / stuck stick).
-#define DRIVE_CMD_TIMEOUT_MS     500
+// Web stick priority window — idle/fidget must not reclaim wheels on brief gaps.
+#define DRIVE_CMD_TIMEOUT_MS     1800
 // Release neck hold-current quickly after settling (on-demand servo power = 0 mA idle).
 #define NECK_RELEASE_SETTLE_DEG  2.5f
 #define NECK_RELEASE_IDLE_MS     450
@@ -434,8 +462,11 @@
 // Eye push cadence: full 60FPS on USB idle; throttle on pack / drive.
 #define EYE_PERIOD_USB_MS        16   // ~60 FPS
 #define EYE_PERIOD_BAT_MS        65   // ~15 FPS — smooth eyes, lower 3.3V SPI draw
-#define EYE_PERIOD_DRIVE_BAT_MS  140  // less SPI while N20s + SoftAP share 3V3
-#define EYE_PERIOD_SUSTAIN_DRIVE_BAT_MS 220
+#define EYE_PERIOD_DRIVE_BAT_MS  220  // less SPI while N20s + SoftAP share 3V3
+#define EYE_PERIOD_SUSTAIN_DRIVE_BAT_MS 280
+// Scared/dizzy/angry face during a pack escape: wheels coast for each push.
+#define EYE_SAFETY_PUSH_BAT_MS   500  // refresh interval while escaping
+#define EYE_SAFETY_COAST_MS      12   // STBY-low settle before the SPI push
 // --- Post-1.3.37 cue eye cadence (COMMENTED — 1.3.37 had voice-only audio lock) ---
 // #define EYE_PERIOD_CUE_MS        80
 // #define EYE_PERIOD_CUE_BAT_MS    140
