@@ -25,7 +25,7 @@
 | Subsystem | Hardware Component | GPIO Pin(s) | Power Rail & Electrical Notes |
 | :--- | :--- | :--- | :--- |
 | **Face Display** | 1.3" IPS TFT (`ST7789` 240×240) | `SCK`: **17**, `MOSI`: **18**, `DC`: **39**, `RST`: **40**, `BLK`: **11** | `3.3V` rail. CS tied to GND on 7-pin modules. |
-| **Ears (Mic)** | INMP441 / MSM261 I2S Mic | `SD`: **4**, `WS`: **5**, `SCK`: **6** | Sound cluster with amp. `3.3V`. `L/R` → `GND`. |
+| **Ears (Mic)** | INMP441 / MSM261 I2S Mic | `SD`: **6**, `WS`: **4**, `SCK`: **5** | Sound cluster with amp. `3.3V`. `L/R` → `GND`. As-soldered. |
 | **Mouth (Amp)** | MAX98357A I2S Class-D Amp | `BCLK`: **15**, `LRC`: **16**, `DIN`: **7** | Sound cluster **4/5/6/7/15/16**. **3.3V as built** for VIN. |
 | **Touch Sensor** | Top Brass Standoff Screw | `TOUCH2`: **GPIO 2** | Capacitive touch (moved off GPIO 4). |
 | **Head Laser (ToF)**| *(removed)* | GPIO **8** open; **41** reused | VL53L0X uninstalled. |

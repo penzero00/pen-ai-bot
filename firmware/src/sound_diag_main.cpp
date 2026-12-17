@@ -14,7 +14,7 @@
 // PEN-AI-BOT — INTERACTIVE MAX98357A SOUND & SPEECH TERMINAL TEST
 // Hardware Configuration:
 // Sound cluster (config.h): GPIO 4/5/6/7/15/16
-//   Mic SD/WS/SCK -> GPIO 4 / 5 / 6
+//   Mic SD/WS/SCK -> GPIO 6 / 4 / 5 (as-soldered)
 //   LRC   -> GPIO 16  (Word Select / WS)
 //   BCLK  -> GPIO 15  (Bit Clock)
 //   DIN   -> GPIO 7   (Data Out from ESP32)
@@ -46,6 +46,9 @@ static volatile uint32_t earBusyUntil = 0;
 void penbotMarkEarBusy(uint32_t ms) { earBusyUntil = millis() + ms; }
 void penbotClearEarBusy() { earBusyUntil = 0; }
 bool penbotEarBusy() { return (int32_t)(millis() - earBusyUntil) < 0; }
+void penbotMarkVoiceSession(uint32_t) {}
+void penbotClearVoiceSession() {}
+bool penbotVoiceSessionHold() { return false; }
 bool penbotSpeakNeural(const char* text) {
   (void)text;
   return false;

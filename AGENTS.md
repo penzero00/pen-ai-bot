@@ -1,6 +1,6 @@
 # pen-ai-bot (Cyber-Cube Mini) — Agent Core Spec
 
-ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`, wake name **Chuwi**, aliases `chewy`/`chewey`/`cheewee`). C++17 Arduino/FreeRTOS (**Core 0**: Wi-Fi/WS/AI/Audio, **Core 1**: 60Hz sensors/servos/`TFT_eSPI` eyes) + LittleFS Web OS (`web-dashboard/` mirrored to `firmware/data/`). Baseline: `PENBOT_FIRMWARE_VERSION >= 1.3.100` (power lock). Remote: `https://github.com/penzero00/pen-ai-bot.git` (`main`).
+ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`, wake name **Chuwi**, aliases `chewy`/`chewey`/`cheewee`). C++17 Arduino/FreeRTOS (**Core 0**: Wi-Fi/WS/AI/Audio, **Core 1**: 60Hz sensors/servos/`TFT_eSPI` eyes) + LittleFS Web OS (`web-dashboard/` mirrored to `firmware/data/`). Baseline: `PENBOT_FIRMWARE_VERSION >= 1.4.3` (power lock). Remote: `https://github.com/penzero00/pen-ai-bot.git` (`main`).
 
 ## Master Hardware Pinout (LOCKED)
 
@@ -9,7 +9,7 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 | Subsystem | Component | GPIO Pin(s) | Notes |
 | :--- | :--- | :--- | :--- |
 | Face Display | ST7789 240×240 IPS | `SCK`:17 `MOSI`:18 `DC`:39 `RST`:40 `BLK`:11 (or 3V3) | CS tied to GND |
-| Ears (Mic) | INMP441 / MSM261 I2S | `SD`:4 `WS`:5 `SCK`:6 | 3V3, L/R→GND (`I2S_NUM_0`) |
+| Ears (Mic) | INMP441 / MSM261 I2S | `SD`:6 `WS`:4 `SCK`:5 | 3V3, L/R→GND (`I2S_NUM_0`); as-soldered 2026-12-17 |
 | Mouth (Amp) | MAX98357A I2S Amp | `BCLK`:15 `LRC`:16 `DIN`:7 | GAIN→GND (12dB), SD→3V3, VIN on 3V3 (`I2S_NUM_1`) |
 | Touch | Top Brass Screw | `TOUCH2`:2 | — |
 | Head ToF | *(removed)* | 41 open | VL53L0X uninstalled; GPIO 8 is back TCRT |
@@ -40,11 +40,12 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 - **Battery-Only Power-First:** Design/verify for battery-only (`!usb_serial_jtag_is_connected()`) FIRST; never overlap heavy rails (`MAX98357A`, `ST7789`, `SG90`, `N20`). Load `penbot-power-hardware` and check [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) before editing boot/backlight/audio/motor/servo/sensor/timing code.
 - **Web UI Parity:** Mirror `web-dashboard/` → `firmware/data/` via `python scripts/embed_web.py` and verify with `buildfs` + `pio run`.
 - **Serial Port & Flashing:** Never hard-code `COM5` or fixed ports; leave `upload_port` unset. Run `python -m platformio device list` first (`--upload-port <port>` per-run only if needed). Never flash without explicit user authorization.
+- **Version Numbering:** `PENBOT_FIRMWARE_VERSION` is `MAJOR.MINOR.PATCH` and each of MINOR and PATCH tops out at **99**. After `x.y.99` comes `x.(y+1).0`; after `x.99.99` comes `(x+1).0.0`. Never write a three-digit part (no `1.3.100`).
 - **Changelog Discipline:** Sessions modifying firmware, web dashboard, or build/config MUST add `changelog/00XX_YYYY-MM-DD_HHMM_<topic>.md` (Date/Time+TZ, human-readable AI model, changes, verification) and index it in `CHANGELOG.md`.
 
-## LOCKED Pack Power Management (1.3.100 — DO NOT REGRESS)
+## LOCKED Pack Power Management (1.4.0 — DO NOT REGRESS)
 
-**Authority:** [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) §0 + this section. Changing any value below requires **explicit user authorization** and pack re-validation (battery-only, SoftAP web RC long spin, cliff escape, lift scared/dizzy). Historical 1.3.37 is the soft-boot ancestor; **1.3.100 is the current locked rail** (user-confirmed stable on battery 2026-12-17).
+**Authority:** [working-power-management-reference.md](file:///c:/Users/user/Documents/Personal_Projects/pen-ai-bot/working-power-management-reference.md) §0 + this section. Changing any value below requires **explicit user authorization** and pack re-validation (battery-only, SoftAP web RC long spin, cliff escape, lift scared/dizzy). Historical 1.3.37 is the soft-boot ancestor; **1.4.0 is the current locked rail** (user-confirmed stable on battery 2026-12-17).
 
 ### Absolute bans (pack)
 - Never raise TFT BLK after motion/audio (`4→14` brightness jump → IP5306 reboot). Pack live loop: **hard-pin** `TFT_BLK_DUTY_BAT` only (no raise path, no 0↔4 flicker).
@@ -58,8 +59,8 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 - Web/manual drive **must** use breakaway floor **50%**. Idle, touch/lift reactions and cliff/wall escapes use the auto floor **42%** (`WHEEL_AUTO_BREAKAWAY_PCT`); never run them at web duty (5‑minute pack cut-off) or below ~40% (18–22% does not move the N20s).
 - Never block inside `writeEqualReverseDuty` (per-frame `vTaskDelay` slowed the Core 1 loop to ~18 Hz during escapes).
 - Back cliff pinned at rail ≥**4000** for **2500** ms while front reads desk = sensor fault → ignored until **600** ms below rail.
-- Never enable pack emotion cues / boot jingle / ack chirp (`PENBOT_CUES_ON_PACK = 0`).
-- Never run branded PSRAM welcome splash on pack (`BOOT_PACK_SKIP_WELCOME = 1`, `BOOT_PACK_LIGHT_WELCOME = 0`).
+- **Emotion cues on pack (1.4.1, `PENBOT_CUES_ON_PACK = 1`) are strictly sound-first:** on trigger Core 1 parks wheels + neck, draws the face, queues the cue; motion stays locked (`cueMotionHold` in `powerLock`) until the sound ends + `CUE_MOTION_SETTLE_MS`. Core 0 starts the amp only when `!penbotMotionHold()`. Never play a cue while wheels/neck run; single-edge cliff/wall escapes move first and cancel any queued cue. Boot jingle, boot-happy cue and ack chirp stay OFF.
+- Never run the **boot-time** PSRAM welcome splash on pack (`BOOT_PACK_SKIP_WELCOME = 1`). The silent pack welcome (`BOOT_PACK_LIGHT_WELCOME = 1`) runs only in the live loop after SoftAP is up, at BLK 4 and the settle eye cadence, with no sound.
 - Never restore pack Wi‑Fi TX to 18–20 dBm.
 - Never stack amp + wheels + neck + bright TFT / full eye SPI on the same tick.
 - Never make back cliff share front’s `ADC_2_5db` path (pot max-CCW needs `ADC_11db`).
@@ -69,7 +70,7 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 | :--- | :--- |
 | **BLK (flat)** | `TFT_BLK_DUTY_BAT == DRIVE == AUDIO == KEEPALIVE == BOOT_PACK == CUE* == **4**` |
 | **BLK hold** | `TFT_BLK_RAISE_HOLD_MS **2500**`; `PACK_POST_MOTION_CAP_MS **1200**`; `PACK_POST_MOTION_EYE_MS **2500**`; raise step **250** ms if ever climbing |
-| **Cues / boot** | `PENBOT_CUES_ON_PACK **0**`; `BOOT_PACK_SKIP_WELCOME **1**`; `BOOT_PACK_LIGHT_WELCOME **0**`; `BOOT_PACK_SKIP_AMP_BEEP **1**`; `BOOT_PACK_SKIP_GREETING **1**`; CPU **160** MHz |
+| **Cues / boot** | `PENBOT_CUES_ON_PACK **1**` (pending battery validation); `AMP_CUE_PEAK **7600**` / `_BAT **5600**`; `CUE_MOTION_SETTLE_MS **250**`; `CUE_MIN_GAP_MS **900**`; `PENBOT_SLEEP_SNORE **1**`; `BOOT_PACK_SKIP_WELCOME **1**`; `BOOT_PACK_LIGHT_WELCOME **1**` (`BOOT_PACK_WELCOME_MS **2400**`, silent); `BOOT_PACK_SKIP_AMP_BEEP **1**`; `BOOT_PACK_SKIP_GREETING **1**`; CPU **160** MHz |
 | **Wheels pack** | LEDC **1000** Hz, ch **2–5**; breakaway **50**; power **68**; dual **60**; spin **56**; SoftAP/STA hold **60/56/52**; sustain after **1400** ms → dual/spin/min **52/50/50**; micro-coast every **1400** ms × **70** ms; manual ease **0.55** / stagger **0**; mix cap **72**; plug coast **100/140** ms |
 | **Wheels auto** | Idle/touch/lift/escape floor **42** (`WHEEL_AUTO_BREAKAWAY_PCT`); auto max travel **42** / power **44** / max mix **48**; escape + auto reverse travel **42**; `WHEEL_R_REV_MATCH_PCT` **100**; `WHEEL_STAGGER_MS` **0**; escape-only `WHEEL_STAGGER_SAFE_MS` **40** |
 | **Wi‑Fi TX pack** | Drive/neck **34** (8.5 dBm); idle **36**; join **44**; STA hold floor **40** — not 18–20 dBm |

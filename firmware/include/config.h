@@ -17,9 +17,10 @@
 
 // --- 2. AUDIO SYSTEM (I2S INMP441 MIC & MAX98357A AMP) ---
 // Locked sound cluster: GPIO 4, 5, 6, 7, 15, 16 (mic + amp).
-#define PIN_MIC_SD          4   // INMP441 / MSM261 SD
-#define PIN_MIC_WS          5   // INMP441 / MSM261 WS
-#define PIN_MIC_SCK         6   // INMP441 / MSM261 SCK
+// As-soldered mic I2S (user-confirmed 2026-12-17): SD=6, WS=4, SCK=5.
+#define PIN_MIC_SD          6   // INMP441 / MSM261 SD
+#define PIN_MIC_WS          4   // INMP441 / MSM261 WS
+#define PIN_MIC_SCK         5   // INMP441 / MSM261 SCK
 
 #define PIN_AMP_BCLK        15  // Bit Clock (MAX98357A BCLK)
 #define PIN_AMP_LRC         16  // Left/Right Word Select Clock (MAX98357A LRC)
@@ -43,11 +44,9 @@
 #define AMP_VOICE_GAIN_NUM  26     // legacy clip lift (cloud TTS normalises itself)
 #define AMP_VOICE_GAIN_DEN  10
 #define AMP_VOICE_VOL_BAT    88    // cap dashboard volume while on pack
-// --- Post-1.3.37 emotion-cue amp caps (COMMENTED OUT — restore point has voice-only audio) ---
-// #define AMP_CUE_PEAK        7600   // cute cues stay below voice headroom
-// #define AMP_CUE_PEAK_BAT    5600   // pack cues: amp + Wi-Fi only, no motors
-#define AMP_CUE_PEAK        1      // stub so commented cue code still compiles if re-enabled
-#define AMP_CUE_PEAK_BAT    1
+// Emotion-cue amp caps (1.4.1: restored to their original values, user-authorized).
+#define AMP_CUE_PEAK        7600   // cute cues stay below voice headroom
+#define AMP_CUE_PEAK_BAT    5600   // pack cues: amp only — wheels/neck held until done
 
 // ST7789 MADCTL orientation. Module was physically turned top→right (CW);
 // rotate content one step left (CCW) from the old upside-down mount (2→1).
@@ -59,12 +58,21 @@
 #define PENBOT_MODEL_VERSION   "penbot v1"
 #define PENBOT_WAKE_NAME       "Chuwi"
 #define PENBOT_FIRMWARE_NAME   "PenBot Core Multi-Provider AI"
-#define PENBOT_FIRMWARE_VERSION "1.3.100"
-#define PENBOT_FIRMWARE_RELEASE "scared face shows during escape; escape reverse actually moves"
+#define PENBOT_FIRMWARE_VERSION "1.4.17"
+#define PENBOT_FIRMWARE_RELEASE "fix false yes + restore web/idle/danger wheels; session lock only after real wake"
+// Mic + speaker diagnostic build (env:voice-diag sets this to 1). Normal
+// firmware must leave it 0.
+#ifndef PENBOT_VOICE_DIAG
+#define PENBOT_VOICE_DIAG 0
+#endif
 
-// 1.3.37 had NO cue sequencer. Emotion sounds + post-cue power experiments are
-// commented out / gated off. Keep at 0 forever unless re-validating cues on pack.
-#define PENBOT_CUES_ON_PACK 0
+// 1.4.1 (user-authorized): emotion cues back on pack, strictly sequenced —
+// face + sound first, wheels/neck only after the sound ends. Boot jingle, boot
+// happy cue and ack chirp stay OFF. Set 0 to return to face-only on pack.
+#define PENBOT_CUES_ON_PACK 1
+#define CUE_MOTION_SETTLE_MS  250   // quiet gap after a cue before wheels/neck
+#define CUE_MIN_GAP_MS        900   // min spacing between emotion cues
+#define PENBOT_SLEEP_SNORE    1     // soft nap chirp every ~5 s while asleep; 0 = silent naps
 #define BOOT_WELCOME_MS        3400
 #define BOOT_PACK_WIFI_DELAY_MS 400
 // Core 1 parks BLK/motors first; then Core 0 brings SoftAP (RF is the big surge).
@@ -72,7 +80,7 @@
 
 
 // --- 3. SAFETY & INTERACTION SENSORS ---
-// Touch moved off GPIO 4 (now mic SD) → TOUCH2 on GPIO 2.
+// Touch moved off GPIO 4 (now mic WS) → TOUCH2 on GPIO 2.
 // Entire brass head frame is the electrode (Dupont to GPIO 2). No live nets on frame.
 #define PIN_TOUCH_PAD       2   // Capacitive Touch 2 — brass head-frame electrode
 #define PIN_USONIC_TRIG     1   // Ultrasonic Trigger (Mounted in front of robot body)
@@ -228,7 +236,7 @@
 #define WALL_REV_SPEED      18  // Soft equal reverse (must move, not slam)
 #define WALL_REV_PAUSE_MS   900
 // Pack escape travel — dual N20 reverse is the worst VM surge.
-// 1.3.100: 18–22% at 1 kHz never broke N20 stiction, so wall/cliff escapes
+// 1.4.0: 18–22% at 1 kHz never broke N20 stiction, so wall/cliff escapes
 // did not move. Escape now uses the auto floor (still below web duty).
 #define WHEEL_AUTO_REV_TRAVEL_PCT  42
 #define WHEEL_ESCAPE_TRAVEL_PCT_BAT 42
@@ -325,8 +333,8 @@
 #define WIFI_COUNTRY_CHANNELS     13
 #define WIFI_COUNTRY_MAX_TX_DBM   11
 
-// Name-wake chat + follow-up / local-command window (time, weather, drive).
-#define VOICE_SESSION_MS          20000  // after wake name: window for local cmd / short chat
+// After the spoken reply: 5 s of silence ends the conversation (motion unlocks).
+#define VOICE_SESSION_MS          5000
 // Thinking face max hold while waiting on cloud (also cleared on idle/ignore).
 #define VOICE_THINK_HOLD_MS       2500
 // Digital clock overlay after "what time is it" / keyword "time".
@@ -422,9 +430,12 @@
 #define BOOT_PACK_PHY_CPU_MHZ    160
 #define BOOT_PACK_SKIP_AMP_BEEP  1
 #define BOOT_PACK_SKIP_WELCOME   1   // pack MUST skip PSRAM splash (IP5306 brownout loop)
-// Post-1.3.37 light-welcome / jingle path — left OFF (1.3.37 had no light welcome).
-#define BOOT_PACK_LIGHT_WELCOME  0
-#define BOOT_PACK_WELCOME_MS     1800
+// 1.4.1 (user-authorized): silent pack welcome. NOT the boot-time splash
+// (SKIP_WELCOME stays 1). It plays inside the live loop after SoftAP is up, in
+// place of the settle-period eye frames: same BLK (4), same push cadence
+// (BOOT_PACK_EYE_PERIOD_MS), no sound, motors/neck still parked.
+#define BOOT_PACK_LIGHT_WELCOME  1
+#define BOOT_PACK_WELCOME_MS     2400
 #define BOOT_PACK_SETTLE_MS      5000  // quiet motors after SoftAP+eyes
 #define BOOT_PACK_SKIP_GREETING  1   // spoken greeting + SoftAP together trips boost OCP
 #define BOOT_PACK_WELCOME_LATER_MS 0
@@ -459,6 +470,8 @@
 #define NECK_RELEASE_SETTLE_DEG  2.5f
 #define NECK_RELEASE_IDLE_MS     450
 #define NECK_RELEASE_ONLY_CENTER 0  // release hold PWM after settling at any angle
+#define NECK_AUTO_CENTER_MS      1500  // hold a commanded angle this long, then return to center
+#define NECK_AUTO_CENTER_WATCHDOG_MS 8000 // never arrived (frozen) → center anyway
 // Eye push cadence: full 60FPS on USB idle; throttle on pack / drive.
 #define EYE_PERIOD_USB_MS        16   // ~60 FPS
 #define EYE_PERIOD_BAT_MS        65   // ~15 FPS — smooth eyes, lower 3.3V SPI draw

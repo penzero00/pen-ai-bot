@@ -284,6 +284,39 @@ static const char *resetReasonName(void) {
   }
 }
 
+// Reboot breadcrumb: what owned the rail on the last frame before a reset.
+// Lives in RTC no-init RAM, so it survives a chip reset but not a full power
+// loss. "no record" after a reboot therefore means the pack itself cut out.
+struct PenbotCrumb {
+  uint32_t magic;
+  uint32_t upMs;
+  uint8_t flags;    // b0 wheels b1 neck b2 voice/amp b3 cue b4 mic/ear b5 usb
+  uint8_t emotion;
+  uint8_t pad[2];
+};
+#define PENBOT_CRUMB_MAGIC 0x50454E42u
+RTC_NOINIT_ATTR static PenbotCrumb gCrumb;
+static char gLastResetState[96] = "unknown";
+
+static void penbotCrumbLoadAtBoot(void) {
+  if (gCrumb.magic == PENBOT_CRUMB_MAGIC) {
+    const uint8_t f = gCrumb.flags;
+    snprintf(gLastResetState, sizeof(gLastResetState),
+             "up %lus%s%s%s%s%s%s emotion=%u",
+             (unsigned long)(gCrumb.upMs / 1000u), (f & 0x01) ? " wheels" : "",
+             (f & 0x02) ? " neck" : "", (f & 0x04) ? " voice" : "",
+             (f & 0x08) ? " cue" : "", (f & 0x10) ? " mic" : "",
+             (f & 0x20) ? " usb" : " battery", (unsigned)gCrumb.emotion);
+  } else {
+    strlcpy(gLastResetState, "no record (full power loss or first boot)",
+            sizeof(gLastResetState));
+  }
+  gCrumb.magic = PENBOT_CRUMB_MAGIC;
+  gCrumb.upMs = 0;
+  gCrumb.flags = 0;
+  gCrumb.emotion = 0;
+}
+
 #ifndef TFT_BLACK
 #define TFT_BLACK 0x0000
 #endif
@@ -779,6 +812,12 @@ static void micWarmup() {
   Serial.printf("[Mic] Noise floor armed at %.0f\n", noiseFloor);
 }
 
+#if PENBOT_VOICE_DIAG
+static volatile int32_t gMicRawPpL = 0, gMicRawPpR = 0;      // peak-to-peak, raw >> 16
+static volatile int32_t gMicRawLastL = 0, gMicRawLastR = 0;  // one raw 32-bit word per slot
+static volatile uint32_t gMicRawFrames = 0;
+#endif
+
 size_t penbotMicPull(int16_t* dst, size_t maxSamples) {
   if (!micReady || !dst || maxSamples == 0) return 0;
   static int32_t raw[256 * 2];
@@ -786,6 +825,27 @@ size_t penbotMicPull(int16_t* dst, size_t maxSamples) {
   if (want > 256) want = 256;
   size_t bytes = micI2s.readBytes((char*)raw, want * 2 * sizeof(int32_t));
   size_t frames = bytes / (2 * sizeof(int32_t));
+#if PENBOT_VOICE_DIAG
+  // Raw, unfiltered view of both I2S slots so a dead data line, a stuck line
+  // and "mic answering on the right slot" can be told apart on screen.
+  if (frames > 0) {
+    int32_t lMin = INT32_MAX, lMax = INT32_MIN, rMin = INT32_MAX, rMax = INT32_MIN;
+    for (size_t i = 0; i < frames; i++) {
+      const int32_t l = raw[i * 2] >> 16, r = raw[i * 2 + 1] >> 16;
+      if (l < lMin) lMin = l;
+      if (l > lMax) lMax = l;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+    }
+    const int32_t ppL = lMax - lMin, ppR = rMax - rMin;
+    // fast attack, slow release so short sounds stay visible
+    gMicRawPpL = ppL > gMicRawPpL ? ppL : gMicRawPpL - (gMicRawPpL - ppL) / 8;
+    gMicRawPpR = ppR > gMicRawPpR ? ppR : gMicRawPpR - (gMicRawPpR - ppR) / 8;
+    gMicRawLastL = raw[0];
+    gMicRawLastR = raw[1];
+    gMicRawFrames += (uint32_t)frames;
+  }
+#endif
   for (size_t i = 0; i < frames; i++) dst[i] = processCleanAudio(raw[i * 2]);
   return frames;
 }
@@ -811,6 +871,19 @@ void penbotClearEarBusy() { earBusyUntil = 0; }
 
 bool penbotEarBusy() {
   return (int32_t)(millis() - earBusyUntil) < 0;
+}
+
+static volatile uint32_t voiceSessionUntil = 0;
+
+void penbotMarkVoiceSession(uint32_t ms) {
+  uint32_t until = millis() + ms;
+  if ((int32_t)(until - voiceSessionUntil) > 0) voiceSessionUntil = until;
+}
+
+void penbotClearVoiceSession() { voiceSessionUntil = 0; }
+
+bool penbotVoiceSessionHold() {
+  return (int32_t)(millis() - voiceSessionUntil) < 0;
 }
 
 bool penbotAmpEnsure() { return ampStart(); }
@@ -962,30 +1035,21 @@ extern volatile bool networkReady;
 static bool wifiBusyForCues();
 static bool capRechargingNow();
 
-// Hard restore to 1.3.37: emotion cues are COMMENTED OUT / disabled.
-// Pre–emotion-sound firmware had voice-only audio (penbotAudioHold). Re-enable
-// only after pack power is proven stable again (set PENBOT_CUES_ON_PACK and
-// flip this gate).
+// 1.4.1: emotion cues re-enabled (pack via PENBOT_CUES_ON_PACK). A cue owns
+// the rail: Core 1 parks wheels + neck from the request until the sound ends.
 static inline bool cuePlaybackAllowed() {
-  return false;  // 1.3.37 restore — no local emotion chirps
-  /*
 #if PENBOT_CUES_ON_PACK
   return true;
 #else
   return penbotUsbRail();
 #endif
-  */
 }
 
 void penbotRequestEmotionCue(uint8_t emotion) {
-  (void)emotion;
-  return;  // 1.3.37 restore — emotion sounds commented out
-  /*
   if (!cuePlaybackAllowed()) return;
   if (!networkReady || wifiBusyForCues()) return;
   gCueReqAtMs = millis();
   gCueReq = emotion;
-  */
 }
 
 static void cuePlayNotes(const CueNote* notes, size_t count, float ampScale = 1.0f,
@@ -1102,9 +1166,6 @@ void penbotPlayAckChirp() {
 }
 
 void penbotPlayEmotionCue(uint8_t emotion) {
-  (void)emotion;
-  return;  // 1.3.37 restore — emotion sounds commented out
-  /*
   if (xPortGetCoreID() != 0) {
     penbotRequestEmotionCue(emotion);
     return;
@@ -1114,13 +1175,10 @@ void penbotPlayEmotionCue(uint8_t emotion) {
   size_t count = 0;
   const CueNote* notes = cueNotesFor(emotion, &count);
   if (notes && count) cuePlayNotes(notes, count);
-  */
 }
 
 void penbotServiceEmotionCues() {
-  // 1.3.37 restore — cue sequencer + sleep snore COMMENTED OUT.
-  return;
-  /*
+  if (!cuePlaybackAllowed()) return;
   if (xPortGetCoreID() != 0) return;
   if (!networkReady || wifiBusyForCues()) return;
   const uint8_t req = gCueReq;
@@ -1129,7 +1187,9 @@ void penbotServiceEmotionCues() {
     if (ageMs >= 1800UL) {
       gCueReq = 0xFF;
     } else if (!penbotEarBusy() && !penbotAudioHold() &&
+               !penbotVoiceSessionHold() && !penbotMotionHold() &&
                (penbotUsbRail() || !capRechargingNow())) {
+      // Amp only wakes once wheels + neck are really off and VM has recovered.
       gCuePowerHold = true;
       gCueReq = 0xFF;
       penbotPlayEmotionCue(req);
@@ -1137,6 +1197,7 @@ void penbotServiceEmotionCues() {
     }
   }
 
+#if PENBOT_SLEEP_SNORE
   static uint32_t nextSnoreMs = 0;
   bool sleeping = false;
   if (telemetryMutex && xSemaphoreTake(telemetryMutex, 0) == pdTRUE) {
@@ -1147,13 +1208,14 @@ void penbotServiceEmotionCues() {
     nextSnoreMs = 0;
     return;
   }
-  if (!penbotEarBusy() && !penbotAudioHold() &&
+  if (!penbotEarBusy() && !penbotAudioHold() && !penbotVoiceSessionHold() &&
+      !penbotMotionHold() &&
       (penbotUsbRail() || !capRechargingNow()) &&
       (nextSnoreMs == 0 || (int32_t)(millis() - nextSnoreMs) >= 0)) {
     penbotPlayEmotionCue((uint8_t)EMOTION_SLEEP);
     nextSnoreMs = millis() + 5200UL;
   }
-  */
+#endif
 }
 
 static volatile bool gWheelsActiveNow = false;
@@ -1267,6 +1329,11 @@ bool penbotMotionHold() {
           (int32_t)(millis() - gCapRechargeUntilMs) < 0);
 }
 
+// Motors physically running (no cap-recharge tail). The mic draws ~1 mA, so it
+// only has to stay off while wheels/servo actually move — not during the
+// quiet recovery window that the amp must wait out.
+bool penbotMotorsActive() { return gWheelsActiveNow || gNeckActiveNow; }
+
 void penbotBeginAudio() {
   disableBrownoutDetector();
   // Reference-counted: voice and a cue can briefly overlap in the callers'
@@ -1340,7 +1407,7 @@ void penbotNeckReact() {
 void penbotRequestListenHold() {
   RobotCommand cmd = {};
   cmd.flags = CMD_FLAG_VOICE_LISTEN;
-  cmd.holdMs = 2500;
+  cmd.holdMs = 4000;  // cover a full ~3 s capture so idle fidget cannot abort STT
   if (cmdQueue) xQueueSend(cmdQueue, &cmd, 0);
 }
 
@@ -2159,6 +2226,162 @@ bool renderWelcomeAnimation(uint32_t elapsedMs,
   faceSprite.pushSprite(0, 0);
   return true;
 }
+
+#if PENBOT_VOICE_DIAG
+// Print text wrapped at `cols` characters; returns the y after the last line.
+static int16_t diagWrapPrint(const char* s, int16_t x, int16_t y, uint8_t size,
+                             uint8_t cols, uint8_t maxLines, uint16_t color) {
+  faceSprite.setTextSize(size);
+  faceSprite.setTextColor(color);
+  faceSprite.setTextWrap(false);
+  const size_t len = strlen(s);
+  size_t pos = 0;
+  for (uint8_t line = 0; line < maxLines && pos < len; line++) {
+    char buf[44];
+    size_t n = len - pos;
+    if (n > cols) {
+      n = cols;
+      // break on the last space inside the window when there is one
+      for (size_t k = n; k > cols / 2; k--) {
+        if (s[pos + k] == ' ') {
+          n = k;
+          break;
+        }
+      }
+    }
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, s + pos, n);
+    buf[n] = 0;
+    faceSprite.setCursor(x, y);
+    faceSprite.print(buf);
+    y += (int16_t)(8 * size + 2);
+    pos += n;
+    while (pos < len && s[pos] == ' ') pos++;
+  }
+  return y;
+}
+
+// Status page for the mic + speaker diagnostic build.
+static void renderVoiceDiagScreen() {
+  VoiceDiagSnap s;
+  aiVoiceDiagSnap(&s);
+  const uint16_t cBg = 0x0000, cHead = 0x051D, cDim = 0x8410, cOk = 0x07E0,
+                 cBad = 0xF800, cWarn = 0xFFE0, cText = 0xFFFF, cCyan = 0x07FF;
+  faceSprite.fillSprite(cBg);
+  faceSprite.fillRect(0, 0, 240, 22, cHead);
+  faceSprite.setTextWrap(false);
+  faceSprite.setTextSize(2);
+  faceSprite.setTextColor(cText);
+  faceSprite.setCursor(6, 3);
+  faceSprite.print("VOICE DIAG " PENBOT_FIRMWARE_VERSION);
+
+  char line[64];
+  faceSprite.setTextSize(1);
+  faceSprite.setCursor(6, 27);
+  faceSprite.setTextColor(s.homeWifi ? cOk : cBad);
+  faceSprite.print(s.homeWifi ? "Home Wi-Fi: connected" : "Home Wi-Fi: NOT connected");
+  snprintf(line, sizeof(line), "AI: %.16s  vol %u%%  %s", s.provider[0] ? s.provider : "(none)",
+           (unsigned)globalVoiceConfig.volume, penbotUsbRail() ? "USB" : "battery");
+  faceSprite.setCursor(6, 38);
+  faceSprite.setTextColor(cDim);
+  faceSprite.print(line);
+
+  // Stage
+  const bool busy = strcmp(s.stage, "LISTENING") != 0;
+  faceSprite.setTextSize(2);
+  faceSprite.setTextColor(!s.homeWifi ? cBad : (busy ? cWarn : cOk));
+  faceSprite.setCursor(6, 52);
+  faceSprite.print(s.homeWifi ? s.stage : "NEED HOME WIFI");
+
+  // Mic level bar with the speech threshold marker
+  const int16_t barX = 6, barY = 76, barW = 228, barH = 12;
+  const float full = 2400.0f;
+  float thr = s.micFloor * 1.9f;
+  if (thr < 120.0f) thr = 120.0f;
+  int16_t w = (int16_t)((s.micEnv / full) * (float)barW);
+  if (w < 0) w = 0;
+  if (w > barW) w = barW;
+  int16_t tx = (int16_t)((thr / full) * (float)barW);
+  if (tx > barW - 1) tx = barW - 1;
+  faceSprite.drawRect(barX - 1, barY - 1, barW + 2, barH + 2, cDim);
+  faceSprite.fillRect(barX, barY, w, barH, s.micEnv > thr ? cOk : cCyan);
+  faceSprite.drawFastVLine(barX + tx, barY - 3, barH + 6, cWarn);
+  snprintf(line, sizeof(line), "mic %.0f  speech>%.0f  clips %lu", s.micEnv, thr,
+           (unsigned long)s.clips);
+  faceSprite.setTextSize(1);
+  faceSprite.setTextColor(cDim);
+  faceSprite.setCursor(6, 93);
+  faceSprite.print(line);
+
+  // Raw mic wiring check: both I2S slots, before any filtering.
+  static uint32_t lastFrames = 0, lastFramesMs = 0;
+  static bool dataFlowing = false;
+  const uint32_t nowMs = millis();
+  if (nowMs - lastFramesMs >= 1000u) {
+    const uint32_t f = gMicRawFrames;
+    dataFlowing = f != lastFrames;
+    lastFrames = f;
+    lastFramesMs = nowMs;
+  }
+  const int32_t ppL = gMicRawPpL, ppR = gMicRawPpR;
+  const int32_t rawL = gMicRawLastL, rawR = gMicRawLastR;
+  const char* verdict;
+  uint16_t vColor = cBad;
+  if (!micReady) {
+    verdict = "MIC I2S DID NOT START";
+  } else if (!dataFlowing) {
+    verdict = "WAITING FOR MIC DATA";
+    vColor = cWarn;
+  } else if (ppL == 0 && ppR == 0) {
+    verdict = (rawL == -1 || rawR == -1) ? "SD STUCK HIGH (short to 3V3?)"
+                                         : "NO SIGNAL: SD/VDD/GND/WS/SCK";
+  } else if (ppL < 4 && ppR >= 4) {
+    verdict = "MIC ON RIGHT: L/R NOT AT GND";
+  } else if (ppL < 4) {
+    verdict = "SIGNAL TOO WEAK / NOISE ONLY";
+    vColor = cWarn;
+  } else {
+    verdict = "MIC DATA OK (left slot)";
+    vColor = cOk;
+  }
+  snprintf(line, sizeof(line), "raw L %ld  R %ld  (%08lX)", (long)ppL, (long)ppR,
+           (unsigned long)(uint32_t)rawL);
+  faceSprite.setTextColor(cDim);
+  faceSprite.setCursor(6, 103);
+  faceSprite.print(line);
+  faceSprite.setTextColor(vColor);
+  faceSprite.setCursor(6, 113);
+  faceSprite.print(verdict);
+  static uint32_t lastLogMs = 0;
+  if (nowMs - lastLogMs >= 2000u) {
+    lastLogMs = nowMs;
+    Serial.printf("[Diag] mic raw L pp=%ld R pp=%ld wordL=%08lX wordR=%08lX frames=%lu env=%.0f -> %s\n",
+                  (long)ppL, (long)ppR, (unsigned long)(uint32_t)rawL,
+                  (unsigned long)(uint32_t)rawR, (unsigned long)gMicRawFrames, s.micEnv,
+                  verdict);
+  }
+
+  // What it heard
+  faceSprite.setTextColor(cWarn);
+  faceSprite.setCursor(6, 126);
+  faceSprite.print("HEARD:");
+  diagWrapPrint(s.heard[0] ? s.heard : "(say Chuwi / Chewy + a question)", 6, 136, 2, 19, 2,
+                cText);
+
+  // Stage results
+  faceSprite.setTextSize(1);
+  faceSprite.setTextColor(cWarn);
+  faceSprite.setCursor(6, 176);
+  faceSprite.print("SPEECH-TO-TEXT:");
+  diagWrapPrint(s.stt, 6, 186, 1, 38, 2, cText);
+  faceSprite.setTextColor(cWarn);
+  faceSprite.setCursor(6, 208);
+  faceSprite.print("VOICE (SPEAKER):");
+  diagWrapPrint(s.tts, 6, 218, 1, 38, 2, cText);
+
+  faceSprite.pushSprite(0, 0);
+}
+#endif
 
 void playWelcomeBootAnimation() {
   // Pack: no splash, no SPI push, BLK stays 0. Any early PSRAM→SPI + BLK
@@ -3472,7 +3695,7 @@ void TaskCore1Hardware(void *pvParameters) {
     // Pack hard lock (1.3.90): BLK is *always* TFT_BLK_DUTY_BAT after eyes-on.
     // Never raise, never dip to 0 in the live loop — 0→4 / 4→N looks like the
     // "sudden brightness" flash that precedes an IP5306 reboot.
-    if (!onUsbPower()) {
+    if (!penbotUsbRail()) {
       duty = (uint8_t)TFT_BLK_DUTY_BAT;
       if (duty == backlightDuty) return;
       backlightDuty = duty;
@@ -3489,7 +3712,7 @@ void TaskCore1Hardware(void *pvParameters) {
     // On-demand neck power: never attach while caps are recharging, Wi-Fi is
     // joining, wheels are active, or audio/cues are pending/playing.
     if (!networkReady || gWifiConnecting || gWheelsActiveNow ||
-        (!onUsbPower() && capRechargingNow()) || penbotAudioHold() ||
+        (!penbotUsbRail() && capRechargingNow()) || penbotAudioHold() ||
         penbotEarBusy() || penbotCuePending()) return;
     if ((int32_t)(millis() - neckReadyAt) < 0) return;
     servoNeckPan.attach(PIN_SERVO_NECK_PAN, NECK_SERVO_MIN_US, NECK_SERVO_MAX_US);
@@ -3507,7 +3730,7 @@ void TaskCore1Hardware(void *pvParameters) {
     neckAttached = false;
     gNeckActiveNow = false;
     motorPwmReclaim();
-    if (!onUsbPower()) {
+    if (!penbotUsbRail()) {
       noteCapRechargeWindow(500u);
       noteBlkRaiseHold(TFT_BLK_RAISE_HOLD_MS);
     }
@@ -3518,7 +3741,7 @@ void TaskCore1Hardware(void *pvParameters) {
     // auto-off floor. Cache to avoid 60Hz IDF IPC.
     static int lastQdbm = -1;
     static int lastPs = -1;
-    const bool usb = onUsbPower();
+    const bool usb = penbotUsbRail();
     const int wantPs = (int)WIFI_PS_NONE;  // pack keep-alive > modem sleep savings
     const bool joinPowerRequired =
         gWifiConnecting || (!drivingBat && wifiJoinRadioPowerRequired());
@@ -3551,7 +3774,7 @@ void TaskCore1Hardware(void *pvParameters) {
   auto setCpuDriveLoad = [&](bool drivingBat) {
     // Keep CPU frequency fixed after setup() to avoid SPI/I2S/LEDC clock glitches.
     (void)drivingBat;
-    cpuDriveCut = !onUsbPower();
+    cpuDriveCut = !penbotUsbRail();
   };
 
   auto setMotorEnable = [](bool on) {
@@ -3616,7 +3839,7 @@ void TaskCore1Hardware(void *pvParameters) {
   // Matched reverse: both halves on INx2 PWM only (never forward leg).
   // Pack escape must stay soft — dual reverse was the bump→brownout path.
   auto writeEqualReverseDuty = [&](int travelPct, bool staggerRight) {
-    if (!onUsbPower() && travelPct > (int)WHEEL_ESCAPE_TRAVEL_PCT_BAT) {
+    if (!penbotUsbRail() && travelPct > (int)WHEEL_ESCAPE_TRAVEL_PCT_BAT) {
       travelPct = (int)WHEEL_ESCAPE_TRAVEL_PCT_BAT;
     }
     travelPct = constrain(travelPct, 1, 70);
@@ -3625,7 +3848,7 @@ void TaskCore1Hardware(void *pvParameters) {
     dutyR = constrain(dutyR, 0, MOT_PWM_MAX);
     if (dutyL < 1) dutyL = 1;
     if (dutyR < 1) dutyR = 1;
-    if (!onUsbPower()) {
+    if (!penbotUsbRail()) {
       setBacklightDuty(TFT_BLK_DUTY_DRIVE_BAT);
       noteBlkRaiseHold(TFT_BLK_RAISE_HOLD_MS);
       releaseNeck();
@@ -3650,7 +3873,7 @@ void TaskCore1Hardware(void *pvParameters) {
     writeMotorPair(PIN_MOT_BIN1, PIN_MOT_BIN2, 0);
     setMotorEnable(false);
     gWheelsActiveNow = false;
-    if (wasActive && !onUsbPower()) {
+    if (wasActive && !penbotUsbRail()) {
       noteCapRechargeWindow(700u);
       noteBlkRaiseHold(TFT_BLK_RAISE_HOLD_MS);
     }
@@ -3675,10 +3898,10 @@ void TaskCore1Hardware(void *pvParameters) {
     static uint32_t nextSustainCoastMs = 0;
     static bool wasDrivingBat = false;
 
-    const bool usb = onUsbPower();
+    const bool usb = penbotUsbRail();
     // Hard exclusivity: amp/mic/cue own the rail → wheels stay off (cliff escape
     // may abort a cue first in the dispatch path). Never stack N20 + MAX98357A.
-    if (penbotAudioHold() || penbotEarBusy() || penbotCueHold() ||
+    if (penbotAudioHold() || penbotCueHold() ||
         (!usb && !equalRevLock && !gWheelsActiveNow && capRechargingNow())) {
       leftMix = 0;
       rightMix = 0;
@@ -3992,6 +4215,19 @@ void TaskCore1Hardware(void *pvParameters) {
   setBacklightDuty(packBoot ? TFT_BLK_DUTY_BOOT_PACK : TFT_BLK_DUTY_USB, false);
   if (packBoot) noteBlkRaiseHold(BOOT_PACK_SETTLE_MS + TFT_BLK_RAISE_HOLD_MS);
 
+#if PENBOT_VOICE_DIAG
+  // Mic + speaker diagnostic build: no wheels, no neck, no idle behaviour, no
+  // emotion cues. Core 1 only keeps the drivetrain off and draws the status
+  // page; the voice task (Core 0) records, transcribes and speaks back.
+  holdMotorsOff();
+  Serial.println("[Diag] VOICE DIAG — wake-name AI chat; motors/neck/idle off.");
+  for (;;) {
+    disableBrownoutDetector();
+    renderVoiceDiagScreen();
+    vTaskDelay(pdMS_TO_TICKS(penbotUsbRail() ? 120 : 220));
+  }
+#endif
+
   for (;;) {
     const uint32_t frameStartMs = millis();
     frameTick++;
@@ -4019,7 +4255,7 @@ void TaskCore1Hardware(void *pvParameters) {
         continue;
       }
       if (incoming.flags & CMD_FLAG_VOICE_LISTEN) {
-        uint32_t hold = incoming.holdMs ? incoming.holdMs : 2500;
+        uint32_t hold = incoming.holdMs ? incoming.holdMs : 4000;
         if (hold < 800) hold = 800;
         if (hold > 8000) hold = 8000;
         voiceListenUntil = millis() + hold;
@@ -4076,7 +4312,7 @@ void TaskCore1Hardware(void *pvParameters) {
         !penbotEarBusy()) {
       penbotSetEmotion(EMOTION_HAPPY);
       // 1.3.37 restore: no boot happy emotion cue (face only).
-      // if (onUsbPower()) penbotRequestEmotionCue(EMOTION_HAPPY);
+      // if (penbotUsbRail()) penbotRequestEmotionCue(EMOTION_HAPPY);
       bootEmotionRequested = true;
       bootEmotionStartMs = nowMs;
     }
@@ -4087,12 +4323,16 @@ void TaskCore1Hardware(void *pvParameters) {
     const bool companionArmed =
         networkStable && bootEmotionFinished && !packSettling &&
         (int32_t)(nowMs - companionArmAt) >= 0;
-    // 1.3.37 voice-only audio lock (no emotion-cue motion hold).
-    // const bool cueMotionHold =
-    //     (cueMotionHoldUntil != 0 && (int32_t)(nowMs - cueMotionHoldUntil) < 0) ||
-    //     penbotCuePending();
-    (void)cueMotionHoldUntil;
-    bool powerLock = penbotAudioHold() || penbotEarBusy();
+    // Sound first, then move: from the cue request until the sound has ended
+    // (+ settle), wheels and neck stay parked exactly like during voice.
+    const bool cueMotionHold =
+        (cueMotionHoldUntil != 0 && (int32_t)(nowMs - cueMotionHoldUntil) < 0) ||
+        penbotCuePending() || penbotCueHold();
+    // Voice session parks idle fidget only (see voiceListenUntil). Do NOT put
+    // it on powerLock — that zeroed web RC / danger / idle on false wakes.
+    // Amp/cues own the drivetrain. Mic listen / STT must NOT — that froze
+    // web RC, idle fidget and the danger zone before any "yes" was spoken.
+    bool powerLock = penbotAudioHold() || cueMotionHold;
     if (powerLock) {
       voiceMoveUntil = 0;
       activeCmd.wheelLeft = 0;
@@ -4480,7 +4720,7 @@ void TaskCore1Hardware(void *pvParameters) {
     uint32_t touchAcc = 0;
     const bool pollTouchNow =
         networkReady && !audioBusy && !gWheelsActiveNow &&
-        (onUsbPower() || (frameTick & 1u) == 0u);
+        (penbotUsbRail() || (frameTick & 1u) == 0u);
     if (pollTouchNow) {
       for (int k = 0; k < TOUCH_SAMPLES_PER_POLL; k++) {
         touchAcc += (uint32_t)touchRead(PIN_TOUCH_PAD);
@@ -5378,42 +5618,58 @@ void TaskCore1Hardware(void *pvParameters) {
       const bool cueWouldBlockEscape =
           displayEmotion == EMOTION_SCARED_CLIFF &&
           (reversing || cliffAdvancing || (airborneHeld && !pickedUpAirborne));
-      // 1.3.37 restore: emotion-change cue sequencer COMMENTED OUT (face only).
-      /*
-      if (networkReady && !packSettling && !gWifiConnecting &&
+      // Sequence (1.4.1): trigger -> park wheels + neck -> draw the face ->
+      // request the sound -> hold motion until the sound has ended. The
+      // emotion's wheel/neck action then runs with the amp already idle.
+      // The boot "happy" face stays silent (no amp inside the boot window).
+      const bool bootQuiet =
+          bootEmotionStartMs == 0 ||
+          (uint32_t)(nowMs - bootEmotionStartMs) < 3000UL;
+      // Voice/mic owns the amp: the emotion shows face-only, its chirp is
+      // dropped (not replayed after the voice ends).
+      if (bootQuiet || penbotAudioHold() || penbotEarBusy()) {
+        lastCueEmotion = displayEmotion;
+      } else if (networkReady && !packSettling && !gWifiConnecting &&
           !gWifiJoinQuietLoads && cuePlaybackAllowed() &&
+          !penbotAudioHold() && !penbotEarBusy() &&
           displayEmotion != lastCueEmotion &&
-          (uint32_t)(nowMs - lastCueAtMs) >= 900UL && !cueWouldBlockEscape) {
+          (uint32_t)(nowMs - lastCueAtMs) >= (uint32_t)CUE_MIN_GAP_MS &&
+          !cueWouldBlockEscape) {
         lastCueEmotion = displayEmotion;
         if (displayEmotion == EMOTION_HAPPY || displayEmotion == EMOTION_ANGRY ||
             displayEmotion == EMOTION_THINKING ||
             displayEmotion == EMOTION_SCARED_CLIFF ||
             displayEmotion == EMOTION_DIZZY_PICKUP) {
           const uint16_t cueMs = cueDurationMs((uint8_t)displayEmotion);
-          if (!onUsbPower() && !activeCmd.showPairingQr) {
+          // Motors + servo off BEFORE the face push and before the amp wakes.
+          writeStopMotors();
+          releaseNeck();
+          powerLock = true;
+          if (!penbotUsbRail() && !activeCmd.showPairingQr) {
             int16_t preLookX = (int16_t)((smoothPan - NECK_PAN_CENTER) * 0.55f);
             renderProceduralEyes(displayEmotion, frameTick, batteryPct, preLookX,
                                  batteryValid, batteryCharging);
             lastEyePushMs = nowMs;
           }
           penbotRequestEmotionCue((uint8_t)displayEmotion);
-          cueMotionHoldUntil = nowMs + (uint32_t)cueMs + 250u;
+          cueMotionHoldUntil =
+              nowMs + (uint32_t)cueMs + (uint32_t)CUE_MOTION_SETTLE_MS;
           if (idleAction >= 4 && idleAction <= 12 && idleActionUntil != 0 &&
               (int32_t)(idleActionUntil - nowMs) > 0) {
-            idleActionUntil += (uint32_t)cueMs + 250u;
+            idleActionUntil += (uint32_t)cueMs + (uint32_t)CUE_MOTION_SETTLE_MS;
           }
           lastCueAtMs = nowMs;
         }
+      } else if (displayEmotion == EMOTION_IDLE || displayEmotion == EMOTION_SLEEP) {
+        // Re-arm so the same emotion chirps again next time it triggers.
+        lastCueEmotion = displayEmotion;
       }
-      */
-      (void)lastCueEmotion;
-      (void)lastCueAtMs;
-      (void)cueWouldBlockEscape;
     }
-    if (voiceListenUntil && nowMs < voiceListenUntil &&
-        wheelMode != WHEEL_MANUAL && wheelMode != WHEEL_EQUAL_REVERSE &&
-        wheelMode != WHEEL_EQUAL_FORWARD && wheelMode != WHEEL_DIZZY_KICK) {
-      wheelMode = WHEEL_STOP;
+    if ((voiceListenUntil && nowMs < voiceListenUntil) || penbotVoiceSessionHold()) {
+      if (wheelMode != WHEEL_MANUAL && wheelMode != WHEEL_EQUAL_REVERSE &&
+          wheelMode != WHEEL_EQUAL_FORWARD && wheelMode != WHEEL_DIZZY_KICK) {
+        wheelMode = WHEEL_STOP;
+      }
     }
     // Exclusive wheel dispatch — one mode only, no mixing.
     // Hard rule on pack: amp/mic, neck servo, and N20s never draw together.
@@ -5421,7 +5677,9 @@ void TaskCore1Hardware(void *pvParameters) {
     // the cue first so amp + N20s never stack.
     if (powerLock && (cliffAdvancing || reversing)) {
       if (penbotCueHold()) gCueAbort = true;
-      if (!penbotAudioHold() && !penbotEarBusy()) {
+      gCueReq = 0xFF;  // drop a queued cue so it cannot start over the escape
+      if (!penbotAudioHold()) {
+        // Table edge wins over STT/session; amp still exclusive with N20s.
         powerLock = false;
         cueMotionHoldUntil = 0;
       }
@@ -5488,8 +5746,37 @@ void TaskCore1Hardware(void *pvParameters) {
     // F. Neck pan. Freeze on battery during wheel inrush and Wi-Fi association;
     // reduce motion and radio load to protect the shared 5V rail.
     float panTarget = constrain(activeCmd.targetPan, NECK_PAN_MIN, NECK_PAN_MAX);
+    // Auto-center: the neck never stays parked off-center. Once it has reached
+    // a commanded angle it holds NECK_AUTO_CENTER_MS, then eases back to
+    // center until a new angle is commanded. A watchdog covers the case where
+    // it was frozen (wheels/audio) and never arrived.
+    {
+      static float lastCmdPan = (float)NECK_PAN_CENTER;
+      static uint32_t cmdPanSinceMs = 0;
+      static uint32_t panArrivedMs = 0;
+      static bool panAutoCentered = false;
+      if (fabsf(panTarget - lastCmdPan) > 1.0f) {
+        lastCmdPan = panTarget;
+        cmdPanSinceMs = nowMs;
+        panArrivedMs = 0;
+        panAutoCentered = false;
+      }
+      const bool cmdOffCenter =
+          fabsf(panTarget - (float)NECK_PAN_CENTER) > NECK_RELEASE_SETTLE_DEG;
+      if (cmdOffCenter && !panAutoCentered) {
+        if (fabsf(smoothPan - panTarget) <= NECK_RELEASE_SETTLE_DEG) {
+          if (panArrivedMs == 0) panArrivedMs = nowMs ? nowMs : 1;
+          if ((nowMs - panArrivedMs) >= (uint32_t)NECK_AUTO_CENTER_MS)
+            panAutoCentered = true;
+        } else if ((nowMs - cmdPanSinceMs) >=
+                   (uint32_t)NECK_AUTO_CENTER_WATCHDOG_MS) {
+          panAutoCentered = true;
+        }
+      }
+      if (panAutoCentered) panTarget = (float)NECK_PAN_CENTER;
+    }
     const bool wheelsMoving = fabsf(smoothWheelL) > 0.5f || fabsf(smoothWheelR) > 0.5f;
-    const bool onUsb = onUsbPower();
+    const bool onUsb = penbotUsbRail();
     if (powerLock) {
       writeStopMotors();
       releaseNeck();
@@ -5501,14 +5788,19 @@ void TaskCore1Hardware(void *pvParameters) {
     const bool playfulMove = activeCmd.mode == MODE_AUTONOMOUS || safetyFace;
     static uint32_t neckThawAtMs = 0;
     if (wheelsMoving) neckThawAtMs = nowMs + 200u; // 5V rail recover after VM inrush
+    // While someone is speaking to the robot, the neck stays still (servo
+    // whine would mask the wake name and abort the capture).
+    const bool listenQuiet =
+        voiceListenUntil != 0 && (int32_t)(nowMs - voiceListenUntil) < 0;
     const bool neckFrozen =
-        !onUsb &&
+        listenQuiet ||
+        (!onUsb &&
         ((NECK_FREEZE_WHILE_WHEELS_BAT &&
           (wheelsMoving || (int32_t)(nowMs - neckThawAtMs) < 0)) ||
          (NECK_FREEZE_DURING_WIFI_JOIN_BAT && gWifiConnecting) ||
          (NECK_FREEZE_DURING_AUDIO_BAT && powerLock) ||
          (NECK_FREEZE_WHILE_WIFI_HOLD_BAT && gHomeWifiConnected &&
-          (wheelsMoving || powerLock)));
+          (wheelsMoving || powerLock))));
     // True on-demand neck servo power: ONLY attach while actively panning to a
     // new angle, detach 450ms after settling (0 mA hold current), and release
     // immediately whenever wheels or audio own the battery!
@@ -5602,6 +5894,12 @@ void TaskCore1Hardware(void *pvParameters) {
     }
     setCpuDriveLoad(!onUsb && wheelsMoving);
     setWifiDriveLoad(!onUsb && (wheelsMoving || powerLock));
+    gCrumb.upMs = nowMs;
+    gCrumb.emotion = (uint8_t)activeCmd.emotion;
+    gCrumb.flags = (uint8_t)((gWheelsActiveNow ? 0x01 : 0) | (neckAttached ? 0x02 : 0) |
+                             (penbotAudioHold() ? 0x04 : 0) |
+                             (penbotCueHold() ? 0x08 : 0) |
+                             (penbotEarBusy() ? 0x10 : 0) | (onUsb ? 0x20 : 0));
 
 #if PIN_IP5306_KEY >= 0
     {
@@ -5725,7 +6023,29 @@ void TaskCore1Hardware(void *pvParameters) {
         vTaskDelay(pdMS_TO_TICKS(EYE_SAFETY_COAST_MS));
       }
       lastEyeEmotion = (int)activeCmd.emotion;
-      if (activeCmd.showPairingQr) {
+      bool welcomeDrawn = false;
+#if BOOT_PACK_LIGHT_WELCOME
+      // Silent pack welcome: replaces the settle-period eye frames once SoftAP
+      // is up. Same BLK, same push cadence as the eyes it replaces, no amp,
+      // motors/neck still parked. Dropped at once if anything else needs the
+      // screen or the rail.
+      static bool packWelcomeDone = false;
+      static uint32_t packWelcomeStartMs = 0;
+      if (!onUsb && !packWelcomeDone && networkReady) {
+        if (safetyFace || powerLock || wheelsHot || clockActive ||
+            spotifyActive) {
+          packWelcomeDone = true;
+        } else {
+          if (packWelcomeStartMs == 0) packWelcomeStartMs = nowMs ? nowMs : 1;
+          welcomeDrawn = renderWelcomeAnimation(
+              nowMs - packWelcomeStartMs, (uint32_t)BOOT_PACK_WELCOME_MS);
+          if (!welcomeDrawn) packWelcomeDone = true;
+        }
+      }
+#endif
+      if (welcomeDrawn) {
+        // frame already pushed by renderWelcomeAnimation
+      } else if (activeCmd.showPairingQr) {
         char qrTarget[64];
         snprintf(qrTarget, sizeof(qrTarget), "WIFI:S:%s;T:WPA;P:%s;;",
                  PENBOT_AP_SSID, PENBOT_AP_PASS);
@@ -6114,6 +6434,15 @@ void TaskCore0Network(void *pvParameters) {
     doc["version"] = PENBOT_FIRMWARE_VERSION;
     doc["build"] = String(__DATE__) + " " + __TIME__;
     doc["hardware"] = "ESP32-S3 N16R8";
+    doc["lastReset"] = resetReasonName();
+    doc["lastResetState"] = gLastResetState;
+    doc["uptimeSec"] = (uint32_t)(millis() / 1000u);
+    {
+      char voiceDiag[420];
+      aiVoiceDiagText(voiceDiag, sizeof(voiceDiag));
+      doc["voiceDiag"] = voiceDiag;
+      doc["volume"] = globalVoiceConfig.volume;
+    }
     String resp;
     serializeJson(doc, resp);
     request->send(200, "application/json", resp);
@@ -7028,6 +7357,8 @@ void setup() {
   delay(200);
   Serial.println(" [READY]");
   Serial.printf("[Setup] Last reset reason: %s\n", resetReasonName());
+  penbotCrumbLoadAtBoot();
+  Serial.printf("[Setup] State before reset: %s\n", gLastResetState);
   Serial.println("[Setup] Brownout detector disabled; instant dual-wheel keep-alive armed.");
 
   Serial.println("\n========================================================");

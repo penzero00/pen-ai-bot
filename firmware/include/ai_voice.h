@@ -31,6 +31,22 @@ void aiLoadPrefs();
 // Queue a cloud check. The AI task runs it after house Wi-Fi is the real route.
 void aiRequestLinkCheck();
 void aiVoiceRequestTest();
+// One-line status of mic / speech-to-text / voice for /api/bot/info.
+void aiVoiceDiagText(char* out, size_t len);
+// Snapshot for the on-screen status page of the voice-diag build.
+struct VoiceDiagSnap {
+    bool homeWifi;
+    bool micArmed;
+    float micEnv;
+    float micFloor;
+    uint32_t clips;
+    char provider[24];
+    char stage[20];
+    char heard[72];
+    char stt[80];
+    char tts[80];
+};
+void aiVoiceDiagSnap(VoiceDiagSnap* snap);
 void aiVoiceListenNow();
 // Run a phrase through local system commands, name wake, then text AI chat if needed.
 // Used by websocket/Web Speech inject (no robot mic STT). Safe from websocket / REST.
@@ -82,6 +98,11 @@ void penbotRequestListenHold();
 void penbotMarkEarBusy(uint32_t ms);
 void penbotClearEarBusy();
 bool penbotEarBusy();
+// Conversation rail lock: parks wheels/neck like audio, but the mic may still
+// record follow-ups. Cliff/wall escape can still override when the amp is idle.
+void penbotMarkVoiceSession(uint32_t ms);
+void penbotClearVoiceSession();
+bool penbotVoiceSessionHold();
 void penbotRunVoiceLoopback();
 // Local female neural "Hello" clip (Aria). No API key, no wake name.
 void penbotPlayClearVoiceTest();
@@ -110,6 +131,8 @@ bool penbotAudioHold();
 bool penbotCueHold();
 // True while N20s or neck servo own the pack rail (mic/amp must stay off).
 bool penbotMotionHold();
+// True only while wheels or neck servo are physically driven (mic gate).
+bool penbotMotorsActive();
 
 void talkSay(const char* text);
 // AI replies: provider voice. Silent when the cloud voice is unavailable.

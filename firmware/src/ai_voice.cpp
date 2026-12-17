@@ -19,8 +19,30 @@ AiSettings globalAiSettings = {
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <stdarg.h>
 
 extern Preferences prefs;
+
+// --- Voice diagnostics (read by /api/bot/info) ------------------------------
+// Last outcome of each stage, so "no voice / no wake" can be diagnosed from the
+// dashboard without a serial cable.
+static volatile uint32_t gDiagLoopBeatMs = 0;
+static volatile bool gDiagMicArmed = false;
+static volatile uint32_t gDiagClips = 0;
+static char gDiagTts[80] = "not tried yet";
+static char gDiagStt[80] = "not tried yet";
+static char gDiagHeard[72] = "";
+static const char* volatile gDiagStage = "LISTENING";
+// Last cloud voice clip: tenths of a second sent to the amp (-1 = audio was
+// not playable, 0 = nothing sent) and its source peak (0..32767).
+static volatile int gTtsPlayNote = 0;
+static volatile int gTtsPlayPeak = 0;
+static void diagNote(char* dst, size_t len, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(dst, len, fmt, ap);
+  va_end(ap);
+}
 extern volatile bool voiceTestReq;
 
 // The Qwen model from FreeLLMAPI. Custom providers fall back here on failure.
@@ -429,6 +451,8 @@ static bool loadCloudChatFallback(AiSettings* cfg) {
 
 // Skip burning Gemini audio STT while free-tier quota is hot.
 static uint32_t geminiSttCooldownUntil = 0;
+static uint32_t groqSttCoolUntil = 0;  // HTTP 429/503 — stop hammering Whisper
+static uint32_t groqTtsCoolUntil = 0;  // HTTP 429 on Orpheus
 static uint32_t lanSttFailUntil = 0;
 
 namespace {
@@ -793,12 +817,14 @@ void clearConvo() {
   inConvo = false;
   convoUntil = 0;
   history_[0] = 0;
+  penbotClearVoiceSession();
   Serial.println("[AI] Conversation ended.");
 }
 
 void bumpConvo() {
   inConvo = true;
   convoUntil = millis() + (uint32_t)VOICE_SESSION_MS;
+  penbotMarkVoiceSession((uint32_t)VOICE_SESSION_MS + 400u);
 }
 
 static int countWords(const char* s) {
@@ -2264,12 +2290,20 @@ bool takeVoiceMove(const char* heard, const char* /*action*/) {
                     hasWord(buf, "ikot") || hitPhrase(buf, "turn around") ||
                     hitPhrase(buf, "spin around") || hitPhrase(buf, "do a spin") ||
                     hitPhrase(buf, "full turn");
+  // Never treat Q&A as a drive command ("how to go", "where should I move").
+  const bool askish = hasWord(buf, "how") || hasWord(buf, "what") || hasWord(buf, "why") ||
+                      hasWord(buf, "where") || hasWord(buf, "when") || hasWord(buf, "which") ||
+                      hasWord(buf, "who") || hitPhrase(buf, "how to") || hitPhrase(buf, "tell me");
+  // Bare "go/move" only for short drive orders ("chuwi go"), not chat sentences.
+  const int wc = countWords(buf);
   const bool go =
-      hasWord(buf, "move") || hasWord(buf, "go") || hasWord(buf, "drive") ||
-      hasWord(buf, "roll") || hasWord(buf, "walk");
+      !askish && wc > 0 && wc <= 4 &&
+      (hasWord(buf, "move") || hasWord(buf, "go") || hasWord(buf, "drive") ||
+       hasWord(buf, "roll") || hasWord(buf, "walk"));
   const bool stop = hasWord(buf, "stop") || hasWord(buf, "halt") || hasWord(buf, "freeze") ||
                     hasWord(buf, "tigil") || hitPhrase(buf, "stop moving") ||
                     hitPhrase(buf, "hold still") || hitPhrase(buf, "don't move");
+  if (askish && !(fwd || back || turnL || turnR || spin || stop)) return false;
   if (!(fwd || back || turnL || turnR || spin || go || stop)) return false;
 
   const int spd = 70;
@@ -2327,7 +2361,7 @@ bool tryLocalSystemCommand(const char* heard, bool sessionOk) {
   if (!sessionOk) return false;
   if (takeVoiceMove(heard, "")) {
     penbotSetEmotion(EMOTION_HAPPY);
-    aiSetPhase("listen", heard, "(move)");
+    aiSetPhase("listen", heard, "okay");
     Serial.println("[CMD] Local system: move");
     return true;
   }
@@ -2411,14 +2445,15 @@ EyeEmotion answerCloudText(const char* userHeard, char* spoken, size_t spokenLen
   bool phoneBrain = false;
   uint16_t triedProviders = 0;
   bool cloudFbUsed = false;
-  // Hard ceiling for one spoken turn. Model + provider fallbacks used to chain
-  // 5 × 35 s reads per provider, which is what made a reply take ~2 minutes.
-  const uint32_t chatDeadlineMs = millis() + 9000u;
+  // Ceiling for one spoken turn. Extended when falling over to the next saved
+  // provider so a Gemini 503 does not burn the whole window and leave Groq
+  // as a silent "busy".
+  uint32_t chatDeadlineMs = millis() + 10000u;
 retry_text:
   if ((int32_t)(millis() - chatDeadlineMs) >= 0) {
     Serial.println("[AI] Text chat deadline hit — reply abandoned");
     aiSetPhase("error", userHeard, "busy");
-    strlcpy(spoken, "busy", spokenLen);
+    strlcpy(spoken, "cloud busy try again", spokenLen);
     return EMOTION_IDLE;
   }
   normalizeProviderEndpoint(&cfg);
@@ -2517,8 +2552,8 @@ retry_text:
 
   aiSetPhase("think", userHeard, nullptr);
   penbotSetEmotion(EMOTION_THINKING);
-  // "hmm hmm" while the cloud thinks (Core 0 here, so it lands before the wait).
-  penbotPlayEmotionCue((uint8_t)EMOTION_THINKING);
+  // No "hmm" chirp here: it is a blocking ~0.5 s amp burst (plus rail wait)
+  // in front of every cloud request. Thinking shows as the face only.
   Serial.printf("[AI] Text chat %s model %s heard=\"%s\"\n", cfg.provider, cfg.model, userHeard);
 
   int status = -1;
@@ -2628,12 +2663,18 @@ retry_text:
 
   if (status < 200 || status >= 300 || providerResponseError(resp)) {
     if (hostLooksLan(url.host)) lanSttFailUntil = millis() + 60000;
+    if (status == 429 || status == 503) {
+      Serial.printf("[AI] Text %s HTTP %d — falling over to next provider\n", cfg.provider,
+                    status);
+    }
     if (nextSavedProvider(&cfg, &triedProviders)) {
-      Serial.println("[AI] Text provider failed; trying next saved provider");
+      // Fresh window for the fallback (Groq) after a slow Gemini 503/timeout.
+      chatDeadlineMs = millis() + 10000u;
+      Serial.printf("[AI] Text provider failed (HTTP %d); trying %s\n", status, cfg.provider);
       goto retry_text;
     }
     aiSetPhase("error", userHeard, "AI providers failed");
-    strlcpy(spoken, "busy", spokenLen);
+    strlcpy(spoken, "cloud busy try again", spokenLen);
     return EMOTION_IDLE;
   }
 
@@ -2648,9 +2689,12 @@ retry_text:
   const bool hasReply = pullLastKey(src, "reply", reply, sizeof(reply));
   pullLastKey(src, "emotion", emotion, sizeof(emotion));
   if (!hasReply && !hasOutput) {
-    if (nextSavedProvider(&cfg, &triedProviders)) goto retry_text;
+    if (nextSavedProvider(&cfg, &triedProviders)) {
+      chatDeadlineMs = millis() + 10000u;
+      goto retry_text;
+    }
     aiSetPhase("error", userHeard, "busy");
-    strlcpy(spoken, "busy", spokenLen);
+    strlcpy(spoken, "cloud busy try again", spokenLen);
     return EMOTION_IDLE;
   }
   if (!reply[0] && outText[0] && !strstr(outText, "\"reply\"") && !schemaJunk(outText)) {
@@ -2661,9 +2705,12 @@ retry_text:
   // Empty content (common when reasoning ate max_tokens) — try next provider, never "what".
   if (!reply[0]) {
     Serial.println("[AI] Empty model content — next provider");
-    if (nextSavedProvider(&cfg, &triedProviders)) goto retry_text;
+    if (nextSavedProvider(&cfg, &triedProviders)) {
+      chatDeadlineMs = millis() + 10000u;
+      goto retry_text;
+    }
     aiSetPhase("error", userHeard, "busy");
-    strlcpy(spoken, "busy", spokenLen);
+    strlcpy(spoken, "cloud busy try again", spokenLen);
     return EMOTION_IDLE;
   }
   strlcpy(spoken, reply, spokenLen);
@@ -2693,26 +2740,14 @@ bool sttWhisperOnce(AiSettings& cfg, const int16_t* pcm, size_t samples, char* h
   if (sameText(cfg.provider, "openai")) modelLine = "whisper-1";
   else if (sameText(cfg.provider, "freellmapi")) modelLine = "auto";
 
-  char head[512];
-  char botNameHint[32];
-  copyBotName(botNameHint, sizeof(botNameHint));
+  // verbose_json returns per-segment confidence so noise clips can be dropped
+  // instead of trusted; temperature 0 stops Whisper inventing text.
+  // No "prompt" hint with the wake name: on unclear audio Whisper copies the
+  // hint into the transcript, so the robot "heard" Chewey when nobody said it.
+  // The wake-name aliases (chewy/chewey/cheewee) cover how it spells the name.
+  static char head[900];
   int headN = 0;
-  if (botNameHint[0]) {
-    headN = snprintf(head, sizeof(head),
-                     "--PenBotBoundary7\r\n"
-                     "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-                     "%s\r\n"
-                     "--PenBotBoundary7\r\n"
-                     "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n"
-                     "%s robot, also Chewy Chewey Cheewee\r\n"
-                     "--PenBotBoundary7\r\n"
-                     "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
-                     "en\r\n"
-                     "--PenBotBoundary7\r\n"
-                     "Content-Disposition: form-data; name=\"file\"; filename=\"mic.wav\"\r\n"
-                     "Content-Type: audio/wav\r\n\r\n",
-                     modelLine, botNameHint);
-  } else {
+  {
     headN = snprintf(head, sizeof(head),
                      "--PenBotBoundary7\r\n"
                      "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
@@ -2720,11 +2755,18 @@ bool sttWhisperOnce(AiSettings& cfg, const int16_t* pcm, size_t samples, char* h
                      "--PenBotBoundary7\r\n"
                      "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
                      "en\r\n"
+                     "--PenBotBoundary7\r\n"
+                     "Content-Disposition: form-data; name=\"response_format\"\r\n\r\n"
+                     "verbose_json\r\n"
+                     "--PenBotBoundary7\r\n"
+                     "Content-Disposition: form-data; name=\"temperature\"\r\n\r\n"
+                     "0\r\n"
                      "--PenBotBoundary7\r\n"
                      "Content-Disposition: form-data; name=\"file\"; filename=\"mic.wav\"\r\n"
                      "Content-Type: audio/wav\r\n\r\n",
                      modelLine);
   }
+  if (headN <= 0 || headN >= (int)sizeof(head)) return false;
   const char* tail = "\r\n--PenBotBoundary7--\r\n";
   size_t wavLen = 44 + samples * 2;
   struct WavCtx {
@@ -2756,11 +2798,62 @@ bool sttWhisperOnce(AiSettings& cfg, const int16_t* pcm, size_t samples, char* h
   int status = httpExchange(url, "POST", path, "multipart/form-data; boundary=PenBotBoundary7",
                             auth, bodyLen, writeWav, &wctx, resp, 8000);
   Serial.printf("[CMD] STT HTTP %d\n", status);
+  diagNote(gDiagStt, sizeof(gDiagStt), "%s %s HTTP %d", cfg.provider, modelLine, status);
+  if (status == 429 || status == 503) {
+    if (sameText(cfg.provider, "groq")) {
+      groqSttCoolUntil = millis() + 90000UL;
+      diagNote(gDiagStt, sizeof(gDiagStt),
+               "groq rate-limited HTTP %d — wait ~90s (or use another STT)", status);
+      Serial.println("[CMD] Groq STT rate-limited — cooldown 90s");
+    }
+    return false;
+  }
   if (status < 200 || status >= 300) return false;
+
+  // Whisper confidence per segment: best (lowest) "no speech" probability and
+  // best (highest) average log-probability across the clip.
+  float bestNoSpeech = 2.0f, bestLogprob = -100.0f;
+  int segs = 0;
+  for (const char* p = resp; (p = strstr(p, "\"no_speech_prob\":")) != nullptr;) {
+    p += strlen("\"no_speech_prob\":");
+    const float v = strtof(p, nullptr);
+    if (v < bestNoSpeech) bestNoSpeech = v;
+    segs++;
+  }
+  for (const char* p = resp; (p = strstr(p, "\"avg_logprob\":")) != nullptr;) {
+    p += strlen("\"avg_logprob\":");
+    const float v = strtof(p, nullptr);
+    if (v > bestLogprob) bestLogprob = v;
+  }
+  // Keep only the top-level "text" (each segment repeats a "text" key).
+  char* segAt = strstr(resp, "\"segments\"");
+  if (segAt) *segAt = 0;
+
   char transcript[200];
   if (!pullLastKey(resp, "text", transcript, sizeof(transcript))) return false;
   cleanSpeech(transcript);
   if (!transcript[0]) return false;
+
+  if (segs > 0) {
+    Serial.printf("[CMD] STT confidence: noSpeech=%.2f logprob=%.2f \"%s\"\n",
+                  (double)bestNoSpeech, (double)bestLogprob, transcript);
+    if (bestNoSpeech > 0.60f || bestLogprob < -1.00f) {
+      diagNote(gDiagStt, sizeof(gDiagStt), "%s: ignored noise (ns %.2f lp %.2f)", cfg.provider,
+               (double)bestNoSpeech, (double)bestLogprob);
+      Serial.println("[CMD] STT rejected — noise, not speech.");
+      return false;
+    }
+    diagNote(gDiagStt, sizeof(gDiagStt), "%s %s HTTP %d ns %.2f lp %.2f", cfg.provider,
+             modelLine, status, (double)bestNoSpeech, (double)bestLogprob);
+  }
+  // On noise Whisper tends to repeat its own hint ("<name> robot, also Chewy
+  // Chewey Cheewee") back as the transcript. Never accept that as speech.
+  if (strcasestr(transcript, "also che") || strcasestr(transcript, "robot, also") ||
+      strcasestr(transcript, "robot also")) {
+    diagNote(gDiagStt, sizeof(gDiagStt), "%s: ignored noise (hint echoed back)", cfg.provider);
+    Serial.printf("[CMD] STT rejected — hint echo: \"%s\"\n", transcript);
+    return false;
+  }
   strlcpy(heardOut, transcript, heardLen);
   return true;
 }
@@ -2816,13 +2909,15 @@ bool sttGeminiHeardOnly(const int16_t* pcm, size_t samples, char* heardOut, size
   size_t b64Len = ((wavLen + 2) / 3) * 4;
   size_t bodyLen = strlen(ctx.prefix) + b64Len + strlen(ctx.suffix);
 
-  const char* model = "gemini-2.0-flash-lite";
+  // Alias, not a dated model name: dated names get retired and return 404.
+  const char* model = "gemini-flash-lite-latest";
   char path[160];
   snprintf(path, sizeof(path), "/v1beta/models/%s:generateContent", model);
   Serial.printf("[CMD] STT gemini-heard-only %s (%.1fs)\n", model, (float)samples / 16000.0f);
   int status = httpExchange(url, "POST", path, "application/json", keyHeader, bodyLen,
                             writeGeminiBody, &ctx, resp, 8000);
   Serial.printf("[CMD] STT gemini HTTP %d\n", status);
+  diagNote(gDiagStt, sizeof(gDiagStt), "gemini %s HTTP %d", model, status);
   if (status == 429 || status == 503) {
     geminiSttCooldownUntil = millis() + 90000UL;
     Serial.println("[CMD] Gemini STT rate-limited — cooldown 90s");
@@ -2911,6 +3006,7 @@ bool sttPublicWhisper(const int16_t* pcm, size_t samples, char* heardOut, size_t
       httpExchange(url, "POST", "/stt/v1/transcribe", "multipart/form-data; boundary=PenBotBoundary7",
                    nullptr, bodyLen, writeWav, &wctx, resp, 25000);
   Serial.printf("[CMD] STT public HTTP %d body=%.160s\n", status, resp);
+  diagNote(gDiagStt, sizeof(gDiagStt), "public-whisper HTTP %d", status);
   if (status == 429) {
     publicFailUntil = millis() + 600000UL;  // 10 min — daily cap is tight
     return false;
@@ -2941,6 +3037,7 @@ enum SttId { STT_NONE = 0, STT_GROQ = 1, STT_GEMINI = 2, STT_LAN = 3, STT_PUBLIC
 static int8_t gSttWinner = STT_NONE;
 
 static bool sttHasGroq() {
+  if ((int32_t)(millis() - groqSttCoolUntil) < 0) return false;
   AiSettings cfg = {};
   if (!loadProviderProfile(&cfg, "groq")) return false;
   UrlParts url;
@@ -2949,6 +3046,7 @@ static bool sttHasGroq() {
 }
 
 static bool sttHasGemini() {
+  if ((int32_t)(millis() - geminiSttCooldownUntil) < 0) return false;
   AiSettings gem = {};
   if (loadProviderProfile(&gem, "gemini")) return geminiKey(gem.apiKey);
   AiSettings fb = {};
@@ -3011,13 +3109,14 @@ bool sttTranscribe(const int16_t* pcm, size_t samples, char* heardOut, size_t he
     aiSetPhase("think", nullptr, nullptr);
   }
   const uint32_t savedBudget = httpReadBudgetMs;
-  // Wake clips are idle background listening: give Gemini audio enough room to
-  // answer (6 s cut real transcripts off and made the name feel dead).
-  if (!showThinking) httpReadBudgetMs = 12000;
+  // Groq Whisper turbo is the fast path (~1–2 s). Keep budget tight so a dead
+  // engine fails over quickly instead of sitting for 12 s.
+  if (!showThinking) httpReadBudgetMs = 8000;
+  else httpReadBudgetMs = 7000;
 
-  // Order: last turn's winner, then Groq (fastest Whisper), Gemini audio,
-  // keyless public Whisper. LAN STT stays manual-friendly but is last of the
-  // keyed options. Only the first two usable engines are actually attempted.
+  // Prefer last winner, then Groq → Gemini → public Whisper. Skip engines on
+  // cooldown (429/503). Two attempts max keeps the turn snappy.
+  if (gSttWinner != STT_NONE && !sttEngineReady(gSttWinner)) gSttWinner = STT_NONE;
   const int8_t order[5] = {gSttWinner, STT_GROQ, STT_GEMINI, STT_PUBLIC, STT_LAN};
   int attempts = 0;
   for (int pass = 0; pass < 5; pass++) {
@@ -3042,6 +3141,8 @@ bool sttTranscribe(const int16_t* pcm, size_t samples, char* heardOut, size_t he
 
   httpReadBudgetMs = savedBudget;
   Serial.println("[CMD] STT failed — no transcript");
+  if (strncmp(gDiagStt, "not tried", 9) == 0)
+    diagNote(gDiagStt, sizeof(gDiagStt), "no speech-to-text engine available");
   return false;
 }
 
@@ -3155,8 +3256,8 @@ void TaskAiVoice(void* /*arg*/) {
 
   // Capture cap: 3.2s covers "hey chuwi what's the weather like today" while
   // keeping the TLS upload (and therefore the STT wait) short.
-  constexpr size_t kMax = 16000 * 32 / 10;
-  constexpr size_t kPre = 3200;
+  constexpr size_t kMax = 16000 * 32 / 10;  // ~3.2 s hard cap
+  constexpr size_t kPre = 4000;             // ~0.25 s pre-roll
   int16_t* rec = (int16_t*)ps_malloc(kMax * sizeof(int16_t));
   int16_t* pre = (int16_t*)ps_malloc(kPre * sizeof(int16_t));
   if (!rec) rec = (int16_t*)malloc(kMax * sizeof(int16_t));
@@ -3184,12 +3285,28 @@ void TaskAiVoice(void* /*arg*/) {
     // Face-driven cues (touch / cliff / pickup / sleep snore) are queued by
     // Core 1 and played here so the amp always has a single owner.
     penbotServiceEmotionCues();
+    gDiagLoopBeatMs = millis();
+#if PENBOT_VOICE_DIAG
+    {
+      // Speaker check that needs no internet: built-in "Hello" clip, once.
+      static bool diagHelloDone = false;
+      if (!diagHelloDone && millis() > 6000u) {
+        diagHelloDone = true;
+        gDiagStage = "SPEAKER TEST";
+        Serial.println("[Diag] Playing built-in speaker test clip.");
+        penbotPlayClearVoiceTest();
+        gDiagStage = "LISTENING";
+        nextListenMs = millis() + 600;
+      }
+    }
+#endif
     if (listenArmMs == 0 && aiChatReachable() && !linkCheckReq) {
       listenArmMs = millis() + 1500;
       nextListenMs = listenArmMs;
       Serial.println("[AI] Mic armed (house Wi-Fi up) — wake listening in 1.5s");
     }
-    if (inConvo && !capturing && (int32_t)(millis() - convoUntil) >= 0) {
+    if (inConvo && !capturing && !penbotEarBusy() && !listenNowFlag &&
+        (int32_t)(millis() - convoUntil) >= 0) {
       clearConvo();
       aiSetPhase("listen", nullptr, nullptr);
     }
@@ -3231,7 +3348,9 @@ void TaskAiVoice(void* /*arg*/) {
           bumpConvo();
           talkSay("yes");
           penbotSetEmotion(EMOTION_IDLE);
-          aiSetPhase("listen", phrase, "yes");
+          aiSetPhase("record", phrase, "yes");
+          listenNowFlag = true;
+          nextListenMs = millis() + 350;
         } else {
           const bool wantChat =
               (nameInHeard && heardWords >= 2 && !onlyWakeOrFiller(phrase)) ||
@@ -3247,13 +3366,13 @@ void TaskAiVoice(void* /*arg*/) {
                                   sameText(spoken, "AI provider is unavailable") ||
                                   sameText(spoken, "AI provider is not configured") ||
                                   sameText(spoken, "AI providers failed") ||
+                                  strstr(spoken, "cloud busy") != nullptr ||
                                   strstr(spoken, "invalid responses") != nullptr;
             if (hardFail || !spoken[0]) {
-              if (sameText(spoken, "busy") || sameText(spoken, "sorry") || sameText(spoken, "what"))
-                talkSay("busy");
-              else if (strstr(spoken, "unavailable") || strstr(spoken, "not configured") ||
-                       strstr(spoken, "failed"))
-                talkSay("no key");
+              if (spoken[0])
+                talkSay(spoken);
+              else
+                talkSay("cloud busy try again");
               penbotSetEmotion(EMOTION_IDLE);
               aiSetPhase("listen", phrase, spoken[0] ? spoken : nullptr);
             } else {
@@ -3264,7 +3383,6 @@ void TaskAiVoice(void* /*arg*/) {
               talkSayReply(spoken);
               if (emo != EMOTION_IDLE && emo != EMOTION_THINKING) {
                 penbotSetEmotion(emo);
-                if (emo == EMOTION_HAPPY || emo == EMOTION_ANGRY) penbotNeckReact();
               } else {
                 penbotSetEmotion(EMOTION_IDLE);
               }
@@ -3343,21 +3461,23 @@ void TaskAiVoice(void* /*arg*/) {
 
     if (listenNowFlag && !capturing && !linkCheckReq &&
         listenArmMs != 0 && (int32_t)(millis() - listenArmMs) >= 0 &&
-        !penbotMotionHold() && !penbotAudioHold()) {
+        !penbotAudioHold() &&
+        (!penbotMotorsActive() || penbotVoiceSessionHold())) {
       listenNowFlag = false;
       capturing = true;
       forced = true;
       penbotMicKeepFull(true);
+      penbotRequestListenHold();
       recN = 0;
       silenceN = 0;
       voiceN = 0;
       captureStart = millis();
       aiSetPhase("record", nullptr, nullptr);
+      gDiagStage = "RECORDING";
       Serial.println("[AI] Listen now.");
     } else if (listenNowFlag && (linkCheckReq || listenArmMs == 0 ||
-                                 (int32_t)(millis() - listenArmMs) < 0 ||
-                                 penbotMotionHold() || penbotAudioHold())) {
-      listenNowFlag = false;  // ignore forced listen during boot/motion/audio
+                                 (int32_t)(millis() - listenArmMs) < 0)) {
+      listenNowFlag = false;  // ignore forced listen during boot
     }
 
     int16_t chunk[256];
@@ -3380,14 +3500,24 @@ void TaskAiVoice(void* /*arg*/) {
       }
     }
     bool allow = (int32_t)(millis() - nextListenMs) >= 0;
-    if (capturing && (inConvo || forced) && (int32_t)(millis() - holdTick) >= 700) {
+    // Keep idle wheel/neck moves parked for the whole capture (wake name
+    // included) so a random fidget cannot abort the clip mid-word.
+    if (capturing && (int32_t)(millis() - holdTick) >= 700) {
       holdTick = millis();
       penbotRequestListenHold();
     }
     bool listening = false;
     lockAi();
     listening = globalAiSettings.listen;
+    const bool haveKey = globalAiSettings.apiKey[0] != 0;
     unlockAi();
+#if PENBOT_VOICE_DIAG
+    listening = true;  // diagnostic build always listens
+#else
+    // Main firmware: same wake/chat path as the working diag build when a
+    // key is saved. Mic still stays off while wheels/neck/amp own the rail.
+    if (haveKey) listening = true;
+#endif
 
     if (!capturing) {
       for (size_t i = 0; i < n; i++) {
@@ -3401,33 +3531,50 @@ void TaskAiVoice(void* /*arg*/) {
       // Never record while offline, while wheels/servo move, or while amp owns rail.
       // No idle AI talk — speech only after user voice / web inject.
       const bool micArmed = !linkCheckReq && listenArmMs != 0 && (int32_t)(millis() - listenArmMs) >= 0;
+      gDiagMicArmed = micArmed && listening && houseWifiUp();
+      // Always-listen for the wake name. Skip only while wheels/servo actually
+      // run (no rail overlap) — a live conversation parks them instead.
+      const bool motionBusy =
+          penbotMotorsActive() && !penbotVoiceSessionHold() && !inConvo;
       if (!allow || !listening || !houseWifiUp() || !micArmed || penbotEarBusy() ||
-          penbotMotionHold() || penbotAudioHold() || penbotCueHold()) {
+          motionBusy || penbotAudioHold() || penbotCueHold()) {
         voiceRun = 0;
         quietRun = 0;
         continue;
       }
-      if (voiced) {
+      // Voice, not hiss/static: loud enough AND a speech-like zero-crossing
+      // rate. Broadband static and switching noise cross zero far more often.
+      int chunkZc = 0;
+      for (size_t i = 1; i < n; i++) {
+        if ((chunk[i - 1] >= 0) != (chunk[i] >= 0)) chunkZc++;
+      }
+      const bool speechLike = voiced && n > 1 && (float)chunkZc / (float)n < 0.30f;
+      if (speechLike) {
         voiceRun += n;
         quietRun = 0;
       } else {
         quietRun += n;
         if (quietRun > 16000 / 8) voiceRun = 0;
       }
-      if (inConvo && voiceRun >= 800 && (int32_t)(millis() - holdTick) >= 700) {
+      // After a real wake, park idle fidget so the command isn't cut. Do not
+      // hold the drivetrain while still hunting for the name — that froze web RC.
+      if (inConvo && voiceRun >= 1600 &&
+          (int32_t)(millis() - holdTick) >= 700) {
         holdTick = millis();
         penbotRequestListenHold();
       }
-      // Idle: require clear speech before the wake check; do not broadcast "record"
-      // phase until wake name is actually confirmed or user triggered listen.
-      // Idle wake: ~0.22s speech; in-session: ~0.14s — snappy name pickup.
-      const size_t startNeed = inConvo ? (16000 * 12 / 100) : (16000 * 18 / 100);
+      // Idle wake: ~0.22 s of speech-like sound; in-session ~0.12 s.
+      const size_t startNeed = inConvo ? (16000 * 12 / 100) : (16000 * 22 / 100);
       if (voiceRun >= startNeed) {
         capturing = true;
         forced = false;
         quietRun = 0;
         penbotMicKeepFull(true);
-        if (inConvo) penbotRequestListenHold();
+        if (inConvo) {
+          penbotRequestListenHold();
+          penbotMarkVoiceSession((uint32_t)VOICE_SESSION_MS + 8000u);
+        }
+        holdTick = millis();
         recN = 0;
         silenceN = 0;
         voiceN = 0;
@@ -3437,13 +3584,16 @@ void TaskAiVoice(void* /*arg*/) {
           rec[recN++] = pre[(start + i) % kPre];
         }
         if (inConvo) aiSetPhase("record", nullptr, nullptr);
+        gDiagStage = "RECORDING";
         Serial.println("[AI] Speech started.");
       }
       continue;
     }
 
-    // Abort in-flight capture if wheels/servo/amp take the pack rail.
-    if (penbotMotionHold() || penbotAudioHold() || penbotCueHold()) {
+    // Idle wake: drop the clip if wheels/neck/amp take the rail (web/danger
+    // keep working). After a confirmed wake, only amp/cue abort the command.
+    if (penbotAudioHold() || penbotCueHold() ||
+        (!inConvo && penbotMotorsActive())) {
       capturing = false;
       forced = false;
       penbotMicKeepFull(false);
@@ -3453,22 +3603,30 @@ void TaskAiVoice(void* /*arg*/) {
       continue;
     }
     for (size_t i = 0; i < n && recN < kMax; i++) rec[recN++] = chunk[i];
-    if (voiced) {
-      silenceN = 0;
-      voiceN += n;
-    } else {
-      silenceN += n;
+    // Same speech-like gate as arming: brief VAD dips mid-word must not count
+    // as end-of-utterance silence (that was cutting commands in half).
+    {
+      int chunkZc = 0;
+      for (size_t i = 1; i < n; i++) {
+        if ((chunk[i - 1] >= 0) != (chunk[i] >= 0)) chunkZc++;
+      }
+      const bool speechLike = voiced && n > 1 && (float)chunkZc / (float)n < 0.32f;
+      if (speechLike) {
+        silenceN = 0;
+        voiceN += n;
+      } else {
+        silenceN += n;
+      }
     }
-    // Room for "hey <name> what time" / short chat — still capped for TLS upload size.
-    bool enough = voiceN >= (inConvo ? (16000 / 4) : (16000 / 5));
-    const size_t wakeCap = 44000;  // ~2.75s including preroll (name + command)
-    // 0.30s of trailing silence ends the turn: the old 0.55s was ~250ms of dead
-    // air on every single exchange.
-    bool ended = recN >= kMax || (millis() - captureStart) > (inConvo ? 2800u : 3000u) ||
-                 (enough && silenceN >= (size_t)(16000 * 0.30f)) ||
-                 (!inConvo && !forced && recN >= wakeCap) ||
-                 (inConvo && recN >= 38000);
-    if (forced && !enough && (millis() - captureStart) > 3000) ended = true;
+    // Idle wake needs a real name burst (~0.90 s min). Command / follow-up:
+    // ~0.80 s min / 0.55 s quiet. Hard cap ~3.0 s.
+    const uint32_t capMs = millis() - captureStart;
+    const bool enoughVoice = voiceN >= (size_t)(16000 * 40 / 100);
+    const uint32_t minCapMs = (inConvo || forced) ? 800u : 900u;
+    const size_t silenceEnd = (size_t)(16000 * 55 / 100);
+    bool ended = recN >= kMax || capMs > 3000u ||
+                 (enoughVoice && capMs >= minCapMs && silenceN >= silenceEnd);
+    if (forced && !enoughVoice && capMs > 2500u) ended = true;
     if (!ended) continue;
 
     const bool wasForced = forced;
@@ -3477,37 +3635,73 @@ void TaskAiVoice(void* /*arg*/) {
     penbotMicKeepFull(false);
     voiceRun = 0;
     preFilled = 0;
+    // Stay off LISTENING until STT + reply finish — otherwise the screen (and
+    // the talker) think the mic is free while we are still busy.
+    gDiagStage = "BUSY";
+    // Park the drivetrain only after a confirmed conversation (amp/STT/TTS).
+    // Idle name-hunt STT must not freeze web RC / danger / fidget.
+    if (inConvo || wasForced) {
+      penbotMarkEarBusy(15000);
+      penbotMarkVoiceSession(20000);
+    }
+    // Trim the quiet tail (keep 0.35 s): long silence makes speech-to-text
+    // invent words.
+    if (silenceN > 5600 && recN > silenceN - 5600) recN -= silenceN - 5600;
+    // Judge the clip on its loud frames only, so trailing quiet does not
+    // dilute real speech or let background hiss set the score.
+    constexpr size_t kFrame = 256;
+    int32_t frameMax = 0;
+    for (size_t f = 0; f + kFrame <= recN; f += kFrame) {
+      int32_t sum = 0;
+      for (size_t i = f; i < f + kFrame; i++) sum += abs((int)rec[i]);
+      if (sum > frameMax) frameMax = sum;
+    }
     int64_t acc = 0;
     int zc = 0;
+    size_t used = 0;
     int16_t peak = 0;
-    for (size_t i = 0; i < recN; i++) {
-      int16_t s = rec[i];
-      acc += (int32_t)s * (int32_t)s;
-      if (s < 0) s = (int16_t)-s;
-      if (s > peak) peak = s;
-      if (i > 0 && ((rec[i - 1] >= 0) != (rec[i] >= 0))) zc++;
+    for (size_t f = 0; f + kFrame <= recN; f += kFrame) {
+      int32_t sum = 0;
+      for (size_t i = f; i < f + kFrame; i++) sum += abs((int)rec[i]);
+      if (sum * 100 < frameMax * 35) continue;
+      for (size_t i = f; i < f + kFrame; i++) {
+        int16_t s = rec[i];
+        acc += (int32_t)s * (int32_t)s;
+        if (s < 0) s = (int16_t)-s;
+        if (s > peak) peak = s;
+        if (i > f && ((rec[i - 1] >= 0) != (rec[i] >= 0))) zc++;
+      }
+      used += kFrame;
     }
-    float rms = recN ? sqrtf((float)(acc / (int64_t)recN)) : 0;
-    float zcr = recN ? (float)zc / (float)recN : 1.0f;
+    float rms = used ? sqrtf((float)(acc / (int64_t)used)) : 0;
+    float zcr = used ? (float)zc / (float)used : 1.0f;
     float crest = (rms > 1.0f) ? ((float)peak / rms) : 0.0f;
     Serial.printf("[AI] Clip %u samples  voice %u  rms %.0f  zcr %.2f\n", (unsigned)recN,
                   (unsigned)voiceN, rms, zcr);
+    gDiagClips = gDiagClips + 1;
     // Drop hiss/static only — high ZCR = broadband noise; low RMS = silence.
     (void)crest;
     if (rms < 100.0f || zcr > 0.35f || (voiceN < 16000 / 10 && rms < 170.0f)) {
       Serial.printf("[AI] Clip ignored (noise/static) voice=%u rms=%.0f zcr=%.2f\n",
                     (unsigned)voiceN, rms, zcr);
       penbotClearEarBusy();
+      if (inConvo)
+        bumpConvo();
+      else
+        penbotClearVoiceSession();
       aiSetPhase("listen", nullptr, nullptr);
+      gDiagStage = "LISTENING";
       nextListenMs = millis() + 400;
       continue;
     }
-    // Wake clips need real speech — reject ambient noise before STT.
-    if (!inConvo && !wasForced && (voiceN < (16000 / 6) || rms < 120.0f)) {
+    // Idle wake needs a real spoken name, not hiss that Whisper turns into "Chewy".
+    if (!inConvo && !wasForced && (voiceN < (16000 * 28 / 100) || rms < 130.0f)) {
       Serial.printf("[AI] Wake ignored (too thin) voice=%u rms=%.0f — say the name clearly\n",
                     (unsigned)voiceN, rms);
       penbotClearEarBusy();
+      if (!inConvo) penbotClearVoiceSession();
       aiSetPhase("listen", nullptr, nullptr);
+      gDiagStage = "LISTENING";
       nextListenMs = millis() + 350;
       continue;
     }
@@ -3515,28 +3709,39 @@ void TaskAiVoice(void* /*arg*/) {
     // --- Pipeline: STT → local system commands → (optional) AI chat only. ---
     // Only show THINKING eyes when already in a wake-name conversation or forced listen.
     char heardBuf[120];
-    if (!sttTranscribe(rec, recN, heardBuf, sizeof(heardBuf), inConvo || wasForced)) {
+    gDiagStage = "TRANSCRIBING";
+    const bool sttOk = sttTranscribe(rec, recN, heardBuf, sizeof(heardBuf), inConvo || wasForced);
+#if PENBOT_VOICE_DIAG
+    // Same wake-name + AI chat path as normal firmware; screen shows transcript.
+    if (!sttOk)
+      strlcpy(gDiagHeard, "(speech detected, no transcript)", sizeof(gDiagHeard));
+    else
+      strlcpy(gDiagHeard, heardBuf, sizeof(gDiagHeard));
+#endif
+    if (!sttOk) {
       Serial.println("[CMD] No transcript — AI chat not consulted");
       penbotClearEarBusy();
+      gDiagStage = "LISTENING";
       if (inConvo) {
-        // Keep the wake window open, but stay silent — saying "again" right after
-        // a name-only "ok" made Chuwi sound like it only replied "try again".
         bumpConvo();
         penbotSetEmotion(EMOTION_IDLE);
         aiSetPhase("listen", nullptr, nullptr);
-        nextListenMs = millis() + 450;
+        nextListenMs = millis() + 400;
       } else {
-        // Idle room noise often opens a clip; stay silent (no random "busy").
+        penbotClearVoiceSession();
         penbotSetEmotion(EMOTION_IDLE);
         aiSetPhase("listen", nullptr, nullptr);
-        nextListenMs = millis() + 600;
+        nextListenMs = millis() + 500;
       }
       continue;
     }
+    gDiagStage = "THINKING";
 
     const bool nameInHeard = mentionsBotName(heardBuf);
     const int heardWords = countWords(heardBuf);
     const bool sessionOk = nameInHeard || inConvo;
+    snprintf(gDiagHeard, sizeof(gDiagHeard), "%.48s%s", heardBuf,
+             nameInHeard ? " [name ok]" : " [no name]");
 
     // 1) Direct system commands (require wake name or open conversation).
     if (tryLocalSystemCommand(heardBuf, sessionOk)) {
@@ -3545,21 +3750,36 @@ void TaskAiVoice(void* /*arg*/) {
       bumpConvo();
       appendHistory("user", heard_);
       appendHistory("bot", "(local)");
-      nextListenMs = millis() + 600;
+      penbotClearEarBusy();
+      gDiagStage = "LISTENING";
+      nextListenMs = millis() + 400;
       continue;
     }
 
-    // 2) Name-only wake — open command window locally (no AI).
+    // 2) Name-only wake — say "yes", then force-record the command.
     if (nameInHeard && onlyWakeOrFiller(heardBuf)) {
+      if (voiceN < (16000 * 28 / 100) || rms < 140.0f) {
+        Serial.printf("[CMD] Name-only ignored (weak clip, likely STT guess) rms=%.0f\n",
+                      rms);
+        penbotClearEarBusy();
+        penbotClearVoiceSession();
+        aiSetPhase("listen", nullptr, nullptr);
+        gDiagStage = "LISTENING";
+        nextListenMs = millis() + 400;
+        continue;
+      }
       strlcpy(heard_, heardBuf, sizeof(heard_));
       bumpConvo();
       penbotSetEmotion(EMOTION_HAPPY);
+      gDiagStage = "SPEAKING";
       talkSay("yes");
+      penbotClearEarBusy();
       penbotSetEmotion(EMOTION_IDLE);
-      aiSetPhase("listen", heard_, "yes");
-      Serial.printf("[CMD] Name wake — local yes (command window %ums)\n",
+      aiSetPhase("record", heard_, "yes");
+      Serial.printf("[CMD] Name wake — yes, then record (follow-up silence %ums)\n",
                     (unsigned)VOICE_SESSION_MS);
-      // Short gap so the follow-up command is caught quickly.
+      gDiagStage = "RECORDING";
+      listenNowFlag = true;
       nextListenMs = millis() + 350;
       continue;
     }
@@ -3572,9 +3792,14 @@ void TaskAiVoice(void* /*arg*/) {
       // Do NOT broadcast non-command speech over WebSocket or store in heard_.
       Serial.printf("[CMD] Ignored non-command speech (wake=\"%s\")\n", PENBOT_WAKE_NAME);
       penbotClearEarBusy();
+      if (inConvo)
+        bumpConvo();
+      else
+        penbotClearVoiceSession();
       penbotSetEmotion(EMOTION_IDLE);
       aiSetPhase("listen", nullptr, nullptr);
-      nextListenMs = millis() + 500;
+      gDiagStage = "LISTENING";
+      nextListenMs = millis() + 400;
       continue;
     }
 
@@ -3607,17 +3832,21 @@ void TaskAiVoice(void* /*arg*/) {
                             sameText(spoken, "AI provider is unavailable") ||
                             sameText(spoken, "AI provider is not configured") ||
                             sameText(spoken, "AI providers failed") ||
+                            strstr(spoken, "cloud busy") != nullptr ||
                             strstr(spoken, "invalid responses") != nullptr;
       if (hardFail || !spoken[0]) {
         Serial.printf("[AI] Chat failed reply=\"%s\"\n", spoken);
         penbotSetEmotion(EMOTION_IDLE);
-        if (sameText(spoken, "busy") || sameText(spoken, "sorry") || sameText(spoken, "what"))
-          talkSay("busy");
-        else if (strstr(spoken, "unavailable") || strstr(spoken, "not configured") ||
-                 strstr(spoken, "failed"))
-          talkSay("no key");
+        // Speak the real short reason (e.g. "cloud busy try again") instead of
+        // always collapsing to a bare "busy".
+        if (spoken[0])
+          talkSay(spoken);
+        else
+          talkSay("cloud busy try again");
+        bumpConvo();
         penbotClearEarBusy();
         aiSetPhase("listen", heard_, spoken[0] ? spoken : nullptr);
+        gDiagStage = "LISTENING";
         nextListenMs = millis() + 400;
         continue;
       }
@@ -3626,16 +3855,22 @@ void TaskAiVoice(void* /*arg*/) {
     appendHistory("user", heard_);
     appendHistory("bot", spoken);
     aiSetPhase("speak", heard_, spoken);
+    gDiagStage = "SPEAKING";
     talkSayReply(spoken);
+#if PENBOT_VOICE_DIAG
+    Serial.printf("[Diag] Voice chat reply: \"%s\" | %s\n", spoken, gDiagTts);
+#endif
     if (emo != EMOTION_IDLE && emo != EMOTION_THINKING) {
       penbotSetEmotion(emo);
-      if (emo == EMOTION_HAPPY || emo == EMOTION_ANGRY) penbotNeckReact();
     } else {
       penbotSetEmotion(EMOTION_IDLE);
     }
+    bumpConvo();
+    penbotClearEarBusy();
     aiSetPhase("listen", heard_, spoken);
     Serial.printf("[AI] Chat reply heard=\"%s\"\n", heard_);
-    // penbotEarBusy() already covers playback, so re-arm the mic immediately.
+    // 5 s silence window for a follow-up (no wake name). Motion stays locked.
+    gDiagStage = "LISTENING";
     nextListenMs = millis() + 400;
   }
 }
@@ -3695,9 +3930,13 @@ static int8_t gTtsWinner = TTS_NONE;
 // Back off after a hard failure instead of paying for it on every reply.
 static uint32_t gCloudTtsDownUntil = 0;
 
+// Only the documented speech model IDs. `gemini-2.5-flash-tts` (no "preview")
+// is not a real model and returns 404.
 static const char* const kGeminiTtsModels[] = {"gemini-2.5-flash-preview-tts",
-                                               "gemini-2.5-flash-tts",
                                                "gemini-2.5-pro-preview-tts"};
+// Sticky: Gemini speech returned 404 for this key — skip it for the rest of
+// the boot and use Groq/OpenAI for voice while Gemini stays the chat brain.
+static bool gGeminiTtsUnavailable = false;
 
 // Dashboard voice presets 1..5 pick the persona on every engine.
 // Preset 4 (the default) is Leda — the youngest, brightest Gemini voice.
@@ -3709,8 +3948,8 @@ static const char* geminiTtsVoice() {
 }
 
 static const char* groqTtsVoice() {
-  static const char* const kVoice[5] = {"Celeste-PlayAI", "Nia-PlayAI", "Arista-PlayAI",
-                                        "Ruby-PlayAI", "Cheyenne-PlayAI"};
+  // Orpheus English voices, one per dashboard voice preset.
+  static const char* const kVoice[5] = {"hannah", "autumn", "diana", "hannah", "autumn"};
   int p = (int)globalVoiceConfig.preset;
   if (p < 1 || p > 5) p = 1;
   return kVoice[p - 1];
@@ -3772,18 +4011,22 @@ static void ttsPushCandidate(TtsPick* list, size_t* n, size_t max, int engine,
 static void ttsPushProfile(TtsPick* list, size_t* n, size_t max, const AiSettings& cfg) {
   if (!providerHasTtsEndpoint(cfg)) return;
   if (geminiKey(cfg.apiKey)) {
-    ttsPushCandidate(list, n, max, TTS_GEMINI, cfg.apiKey, nullptr);
+    if (!gGeminiTtsUnavailable)
+      ttsPushCandidate(list, n, max, TTS_GEMINI, cfg.apiKey, nullptr);
     return;
   }
   if (sameText(cfg.provider, "groq")) {
-    ttsPushCandidate(list, n, max, TTS_GROQ, cfg.apiKey, nullptr);
+    if ((int32_t)(millis() - groqTtsCoolUntil) >= 0)
+      ttsPushCandidate(list, n, max, TTS_GROQ, cfg.apiKey, nullptr);
     return;
   }
   // Everything else that still looks OpenAI-shaped is tried as /audio/speech.
   if (cfg.baseUrl[0]) ttsPushCandidate(list, n, max, TTS_OPENAI, cfg.apiKey, cfg.baseUrl);
 }
 
-// Ordered engines: the brain in use first, then any other saved key.
+// Ordered engines: the brain in use first (when it can speak), then any other
+// saved key. Gemini chat can stay active while Groq supplies the voice after
+// Gemini speech returns 404 for this API key.
 static size_t ttsBuildCandidates(TtsPick* list, size_t max) {
   if (!list || max == 0) return 0;
   size_t n = 0;
@@ -3793,20 +4036,30 @@ static size_t ttsBuildCandidates(TtsPick* list, size_t max) {
   active = globalAiSettings;
   unlockAi();
 
-  ttsPushProfile(list, &n, max, active);
-
+  // Prefer Groq Orpheus for speech when a Groq key exists: Gemini chat can
+  // stay active while voice skips a guaranteed free-tier speech 404 (~1–2 s).
   AiSettings saved = {};
+  AiSettings groqFb = {};
+  const bool haveGroqProfile = loadProviderProfile(&saved, "groq");
+  if (haveGroqProfile) ttsPushProfile(list, &n, max, saved);
+  if (!haveGroqProfile || n == 0) {
+    fillSpeechFallback(&groqFb);
+    if (sameText(groqFb.provider, "groq") && groqFb.apiKey[0])
+      ttsPushProfile(list, &n, max, groqFb);
+  }
+  const size_t firstFallback = n;
+
+  ttsPushProfile(list, &n, max, active);
   if (loadProviderProfile(&saved, "gemini")) ttsPushProfile(list, &n, max, saved);
-  if (loadProviderProfile(&saved, "groq")) ttsPushProfile(list, &n, max, saved);
   if (loadProviderProfile(&saved, "openai")) ttsPushProfile(list, &n, max, saved);
 
-  // Start with the engine that worked last time.
+  // Among the fallbacks only, start with the engine that worked last time.
   if (gTtsWinner != TTS_NONE) {
-    for (size_t i = 0; i < n; i++) {
+    for (size_t i = firstFallback; i < n; i++) {
       if (list[i].engine != gTtsWinner) continue;
-      if (i > 0) {
-        const TtsPick tmp = list[0];
-        list[0] = list[i];
+      if (i > firstFallback) {
+        const TtsPick tmp = list[firstFallback];
+        list[firstFallback] = list[i];
         list[i] = tmp;
       }
       break;
@@ -3822,7 +4075,8 @@ static void ttsTrimText(const char* in, char* out, size_t outLen) {
   out[0] = 0;
   if (!in || !in[0]) return;
   const size_t n = strlen(in);
-  const size_t cap = (outLen - 1 < 260) ? (outLen - 1) : 260;
+  // Short spoken lines finish Orpheus sooner (~1–2 s saved on long replies).
+  const size_t cap = (outLen - 1 < 140) ? (outLen - 1) : 140;
   if (n <= cap) {
     strlcpy(out, in, outLen);
     return;
@@ -3842,16 +4096,21 @@ static void ttsTrimText(const char* in, char* out, size_t outLen) {
 }
 
 // Locate 16-bit PCM inside a WAV (or treat the whole body as raw PCM).
+// Stereo frames are folded to mono in place so L/R is not played as 2×-rate hash.
 static bool ttsWavPcm(uint8_t* raw, size_t n, size_t* off, size_t* samples, int* srcHz) {
   if (!raw || n < 16) return false;
   size_t skip = 0;
   int hz = 24000;
+  uint16_t ch = 1;
   if (n >= 44 && memcmp(raw, "RIFF", 4) == 0) {
     size_t i = 12;
     while (i + 8 <= n) {
       uint32_t chunkSz = 0;
       memcpy(&chunkSz, raw + i + 4, 4);
       if (memcmp(raw + i, "fmt ", 4) == 0 && chunkSz >= 16 && i + 24 <= n) {
+        uint16_t nch = 0;
+        memcpy(&nch, raw + i + 10, 2);
+        if (nch == 1 || nch == 2) ch = nch;
         uint32_t rate = 0;
         memcpy(&rate, raw + i + 12, 4);
         if (rate >= 8000 && rate <= 48000) hz = (int)rate;
@@ -3868,15 +4127,29 @@ static bool ttsWavPcm(uint8_t* raw, size_t n, size_t* off, size_t* samples, int*
   }
   if (n <= skip + 8) return false;
   *off = skip;
-  *samples = (n - skip) / 2;
+  size_t frames = (n - skip) / (2u * (size_t)ch);
+  if (ch == 2) {
+    int16_t* pcm = (int16_t*)(raw + skip);
+    for (size_t f = 0; f < frames; f++) {
+      const int32_t m = ((int32_t)pcm[f * 2] + (int32_t)pcm[f * 2 + 1]) / 2;
+      pcm[f] = (int16_t)m;
+    }
+  }
+  *samples = frames;
   *srcHz = hz;
-  return true;
+  return frames > 8;
 }
 
 static void ttsPlayDecoded(uint8_t* raw, size_t nbytes, int srcHz, bool fixEndian,
                            float rate = 1.0f, float pitch = 1.0f) {
   size_t off = 0, samples = 0;
-  if (!ttsWavPcm(raw, nbytes, &off, &samples, &srcHz)) return;
+  if (!ttsWavPcm(raw, nbytes, &off, &samples, &srcHz)) {
+    // Audio arrived but is not playable 16-bit PCM — say so instead of
+    // reporting a silent "played".
+    gTtsPlayNote = -1;
+    Serial.printf("[Voice] cloud TTS audio not playable (%u bytes)\n", (unsigned)nbytes);
+    return;
+  }
   int16_t* pcm = (int16_t*)(raw + off);
   if (fixEndian) {
     // Some Gemini TTS clips come back byte-swapped — detect and fix first.
@@ -3912,11 +4185,21 @@ static void ttsPlayDecoded(uint8_t* raw, size_t nbytes, int srcHz, bool fixEndia
     if (a > peak) peak = a;
   }
   if (peak < 1) peak = 1;
-  int gain1000 = (int)((32000LL * 1000LL) / peak);
-  if (gain1000 > 4000) gain1000 = 4000;  // at most +12 dB
-  if (gain1000 < 250) gain1000 = 250;    // at most -12 dB
+  // Quiet Gemini clips need a lift; Groq Orpheus is already hot. Boosting a
+  // loud clip to 32k then pack-peak-capping is what turned later diag voice
+  // into hash (the boot Hello clip uses only 1.2× and stayed smooth).
+  int gain1000 = (int)((16000LL * 1000LL) / peak);
+  if (peak >= 8000) {
+    if (gain1000 > 1200) gain1000 = 1200;  // same ballpark as Hello 12/10
+  } else {
+    if (gain1000 > 4000) gain1000 = 4000;
+  }
+  if (gain1000 < 250) gain1000 = 250;
   Serial.printf("[Voice] cloud TTS %u samples @ %d Hz -> %d Hz peak %d gain %d/1000\n",
                 (unsigned)samples, srcHz, outHz, peak, gain1000);
+  // tenths of a second sent to the speaker, and the clip's own loudness
+  gTtsPlayNote = (int)((samples * 10u) / (size_t)outHz);
+  gTtsPlayPeak = peak;
   penbotPlayPcm(pcm, samples, outHz, gain1000, 1000);
 }
 
@@ -3968,30 +4251,54 @@ static bool geminiTtsSay(const char* text, const char* key) {
     client.write((const uint8_t*)m->data, m->len);
   };
 
-  // Two model IDs max: a bad TTS model must not add ~20 s of silence.
+  if (gGeminiTtsUnavailable) {
+    diagNote(gDiagTts, sizeof(gDiagTts),
+             "gemini voice unavailable (404) — using Groq/OpenAI for speech");
+    return false;
+  }
+
+  // One documented model first. A second try only if the first is a soft miss.
   int tries = (int)(sizeof(kGeminiTtsModels) / sizeof(kGeminiTtsModels[0]));
   if (tries > 2) tries = 2;
   int start = (gGeminiTtsModelIdx >= 0 && gGeminiTtsModelIdx < tries)
                   ? (int)gGeminiTtsModelIdx
                   : 0;
   int used = -1;
+  int lastStatus = 0;
+  int notFound = 0;
   for (int k = 0; k < tries; k++) {
     const int idx = (start + k) % tries;
-    char path[110];
+    char path[130];
     snprintf(path, sizeof(path), "/v1beta/models/%s:generateContent",
              kGeminiTtsModels[idx]);
     const int status = httpExchange(url, "POST", path, "application/json", keyHeader,
                                     mem.len, writeMem, &mem, resp, kRespMax);
+    lastStatus = status;
     Serial.printf("[Voice] Gemini TTS %s HTTP %d\n", kGeminiTtsModels[idx], status);
+    diagNote(gDiagTts, sizeof(gDiagTts), "gemini %s HTTP %d", kGeminiTtsModels[idx], status);
     if (status >= 200 && status < 300) {
       used = idx;
       break;
     }
-    // Missing model ID → try the next one. Quota/auth errors mean stop.
-    if (status == 400 || status == 404) continue;
+    if (status == 404) {
+      notFound++;
+      continue;  // try the other documented model once
+    }
+    // Quota/auth/bad request: stop — Groq will take over.
     break;
   }
-  if (used < 0) return false;
+  if (used < 0) {
+    // This API key has no Gemini speech models (typical free-tier / region).
+    // Skip Gemini voice for the rest of this boot so replies stay fast.
+    if (notFound > 0 || lastStatus == 404) {
+      gGeminiTtsUnavailable = true;
+      diagNote(gDiagTts, sizeof(gDiagTts),
+               "gemini voice 404 — key has no speech model; falling back");
+      Serial.println(
+          "[Voice] Gemini speech unavailable for this key — voice falls back to Groq/OpenAI");
+    }
+    return false;
+  }
   gGeminiTtsModelIdx = (int8_t)used;
 
   int srcHz = 24000;
@@ -4045,8 +4352,16 @@ static void ttsWriteMem(Client& client, void* v) {
 
 static bool groqTtsOnce(const char* text, const char* key, const char* model,
                         const char* voice, char* resp, size_t respMax) {
+  // Orpheus rejects inputs over 200 characters: cut at the last word inside.
+  char clipped[204];
+  strlcpy(clipped, text, sizeof(clipped));
+  if (strlen(text) > 200) {
+    size_t cut = 200;
+    while (cut > 100 && clipped[cut] != ' ') cut--;
+    clipped[cut] = 0;
+  }
   char inputEsc[520];
-  jsonEscape(text, inputEsc, sizeof(inputEsc));
+  jsonEscape(clipped, inputEsc, sizeof(inputEsc));
   if (!inputEsc[0]) return false;
 
   UrlParts url{};
@@ -4060,9 +4375,10 @@ static bool groqTtsOnce(const char* text, const char* key, const char* model,
   static char body[800];
   const int n = snprintf(
       body, sizeof(body),
-      "{\"model\":\"%s\",\"input\":\"%s\",\"voice\":\"%s\","
-      "\"response_format\":\"wav\",\"sample_rate\":24000,\"speed\":%.2f}",
-      model, inputEsc, voice, (double)ttsSpeed());
+      // Only the fields Orpheus documents; extra ones (sample_rate, speed) are
+      // a likely cause of the HTTP 400 seen on the robot.
+      "{\"model\":\"%s\",\"input\":\"%s\",\"voice\":\"%s\",\"response_format\":\"wav\"}",
+      model, inputEsc, voice);
   if (n <= 0 || n >= (int)sizeof(body)) return false;
 
   TtsJsonCtx mem{body, (size_t)n};
@@ -4073,9 +4389,28 @@ static bool groqTtsOnce(const char* text, const char* key, const char* model,
   Serial.printf("[Voice] Groq TTS %s HTTP %d (%u B)\n", model, status,
                 (unsigned)httpLastBodyLen);
   if (status < 200 || status >= 300) {
-    if (resp[0]) Serial.printf("[Voice] Groq TTS says: %.120s\n", resp);
+    // Surface Groq's own reason (terms not accepted, bad voice, quota...).
+    char why[52] = "";
+    const char* m = strstr(resp, "\"message\":\"");
+    if (m) {
+      m += 11;
+      size_t k = 0;
+      while (*m && *m != '"' && k + 1 < sizeof(why)) why[k++] = *m++;
+      why[k] = 0;
+    }
+    if (status == 429 || status == 503) {
+      groqTtsCoolUntil = millis() + 90000UL;
+      diagNote(gDiagTts, sizeof(gDiagTts), "groq voice rate-limited HTTP %d — wait ~90s",
+               status);
+    } else if (strstr(resp, "terms"))
+      diagNote(gDiagTts, sizeof(gDiagTts),
+               "groq voice blocked: accept the Orpheus model terms in the Groq console");
+    else
+      diagNote(gDiagTts, sizeof(gDiagTts), "groq orpheus HTTP %d %s", status, why);
+    if (resp[0]) Serial.printf("[Voice] Groq TTS says: %.300s\n", resp);
     return false;
   }
+  diagNote(gDiagTts, sizeof(gDiagTts), "groq orpheus (%s) HTTP %d", voice, status);
   return httpLastBodyLen > 64;
 }
 
@@ -4088,12 +4423,10 @@ static bool groqTtsSay(const char* text, const char* key) {
   }
   if (!resp) return false;
 
-  bool ok = groqTtsOnce(text, key, "playai-tts", groqTtsVoice(), resp, kRespMax);
-  if (!ok) {
-    // PlayAI is retired on some accounts; Orpheus is the current TTS model.
-    ok = groqTtsOnce(text, key, "canopylabs/orpheus-v1-english", "hannah", resp, kRespMax);
-  }
-  if (!ok) return false;
+  // Orpheus is Groq's speech model; the retired PlayAI model is no longer
+  // tried (it only added a failed round trip and hid the real error).
+  if (!groqTtsOnce(text, key, "canopylabs/orpheus-v1-english", groqTtsVoice(), resp, kRespMax))
+    return false;
   ttsPlayDecoded((uint8_t*)resp, httpLastBodyLen, 24000, false);
   return true;
 }
@@ -4125,6 +4458,7 @@ static bool openAiTtsOnce(const char* text, const char* key, const UrlParts& url
                                   ttsWriteMem, &mem, resp, respMax, "audio/wav");
   Serial.printf("[Voice] OpenAI-style TTS %s:%s%s HTTP %d (%u B)\n", url.host, path,
                 model, status, (unsigned)httpLastBodyLen);
+  diagNote(gDiagTts, sizeof(gDiagTts), "%s %s HTTP %d", url.host, model, status);
   if (status < 200 || status >= 300) return false;
   return httpLastBodyLen > 64;
 }
@@ -4155,25 +4489,38 @@ static bool cloudTtsWanted() {
   if (!houseWifiUp()) return false;
   if ((int32_t)(millis() - gCloudTtsDownUntil) < 0) return false;
   TtsPick list[3];
-  return ttsBuildCandidates(list, 2) > 0;
+  return ttsBuildCandidates(list, 3) > 0;
 }
 
 static bool cloudTtsSay(const char* text) {
   if (!text || !text[0]) return false;
-  if (!cloudTtsWanted()) return false;
+  if (!cloudTtsWanted()) {
+    TtsPick probe[3];
+    if (!houseWifiUp())
+      diagNote(gDiagTts, sizeof(gDiagTts), "skipped: robot is not on home Wi-Fi");
+    else if (ttsBuildCandidates(probe, 3) == 0)
+      diagNote(gDiagTts, sizeof(gDiagTts),
+               "skipped: no saved AI provider offers a voice (TTS) service");
+    // else: cooling down after a failure — keep the failure note
+    return false;
+  }
 
   char trimmed[280];
   ttsTrimText(text, trimmed, sizeof(trimmed));
   if (!trimmed[0]) return false;
 
   TtsPick list[3];
-  const size_t count = ttsBuildCandidates(list, 2);
+  const size_t count = ttsBuildCandidates(list, 3);
   for (size_t i = 0; i < count; i++) {
     const uint32_t savedBudget = httpReadBudgetMs;
-    // Enough time to pull a short WAV, not enough to stall the whole turn.
-    // First engine gets a bit more headroom; fallback stays snappy.
-    httpReadBudgetMs = (i == 0) ? 6000u : 4000u;
+    // Orpheus (Groq) is LLM-based speech: 4–6 s is often too short and the
+    // clip arrives truncated or empty. Give the first engine ~18 s, fallback
+    // ~12 s.
+    httpReadBudgetMs = (list[i].engine == TTS_GROQ) ? ((i == 0) ? 18000u : 12000u)
+                                                    : ((i == 0) ? 10000u : 8000u);
     bool ok = false;
+    gTtsPlayNote = 0;
+    gTtsPlayPeak = 0;
     switch (list[i].engine) {
       case TTS_GEMINI:
         ok = geminiTtsSay(trimmed, list[i].key);
@@ -4188,8 +4535,17 @@ static bool cloudTtsSay(const char* text) {
         break;
     }
     httpReadBudgetMs = savedBudget;
+    if (ok && gTtsPlayNote <= 0) {
+      // The provider answered 2xx but no sound reached the speaker.
+      ok = false;
+      strlcat(gDiagTts, gTtsPlayNote < 0 ? " BAD AUDIO FORMAT" : " NO AUDIO", sizeof(gDiagTts));
+    }
     if (ok) {
       gTtsWinner = (int8_t)list[i].engine;
+      char tail[40];
+      snprintf(tail, sizeof(tail), " played %d.%ds pk%d vol%u", gTtsPlayNote / 10,
+               gTtsPlayNote % 10, gTtsPlayPeak, (unsigned)globalVoiceConfig.volume);
+      strlcat(gDiagTts, tail, sizeof(gDiagTts));
       return true;
     }
     Serial.printf("[Voice] TTS engine %d failed — next provider\n", list[i].engine);
@@ -4206,6 +4562,41 @@ static bool cloudTtsSay(const char* text) {
 bool penbotCloudTtsAvailable() { return cloudTtsWanted(); }
 
 bool penbotCloudTtsSay(const char* text) { return cloudTtsSay(text); }
+
+void aiVoiceDiagSnap(VoiceDiagSnap* s) {
+  if (!s) return;
+  memset(s, 0, sizeof(*s));
+  lockAi();
+  strlcpy(s->provider, globalAiSettings.provider, sizeof(s->provider));
+  unlockAi();
+  s->homeWifi = houseWifiUp();
+  s->micArmed = gDiagMicArmed;
+  s->micEnv = penbotMicEnv();
+  s->micFloor = penbotMicFloor();
+  s->clips = gDiagClips;
+  strlcpy(s->stage, gDiagStage, sizeof(s->stage));
+  strlcpy(s->heard, gDiagHeard, sizeof(s->heard));
+  strlcpy(s->stt, gDiagStt, sizeof(s->stt));
+  strlcpy(s->tts, gDiagTts, sizeof(s->tts));
+}
+
+void aiVoiceDiagText(char* out, size_t len) {
+  if (!out || len == 0) return;
+  bool listenOn = false;
+  char prov[24] = "";
+  lockAi();
+  listenOn = globalAiSettings.listen;
+  strlcpy(prov, globalAiSettings.provider, sizeof(prov));
+  unlockAi();
+  snprintf(out, len,
+           "provider=%s homeWifi=%d listenSetting=%d micArmed=%d voiceReady=%d "
+           "loopAgeMs=%lu micEnv=%.0f micFloor=%.0f clips=%lu heard=\"%s\" | "
+           "speech-to-text: %s | voice: %s",
+           prov, houseWifiUp() ? 1 : 0, listenOn ? 1 : 0, gDiagMicArmed ? 1 : 0,
+           cloudTtsWanted() ? 1 : 0,
+           (unsigned long)(millis() - gDiagLoopBeatMs), penbotMicEnv(), penbotMicFloor(),
+           (unsigned long)gDiagClips, gDiagHeard, gDiagStt, gDiagTts);
+}
 
 bool penbotSpeakNeural(const char* text) { return cloudTtsSay(text); }
 
@@ -4573,7 +4964,10 @@ void aiLoadPrefs() {
     // Voice 1 / old male default → clear female (sound-diag Aria path).
     if (globalVoiceConfig.preset == 1) globalVoiceConfig.preset = 4;
   }
-  if (globalAiSettings.apiKey[0]) globalAiSettings.listen = true;
+  if (globalAiSettings.apiKey[0] && !globalAiSettings.listen) {
+    globalAiSettings.listen = true;
+    prefs.putUChar("aiListen", 1);
+  }
   {
     String region = prefs.getString("tzRegion", globalTimeConfig.region);
     String tz = prefs.getString("tzPOSIX", globalTimeConfig.timezone);

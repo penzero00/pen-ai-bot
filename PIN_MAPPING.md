@@ -31,9 +31,9 @@ Official 44-pin header layout for the **ESP32-S3 DevKitC-1** board (USB ports fa
      [Pin 1 ]  3V3  ── 3.3V Power Out            [Pin 1 ]  GND  ── Common Ground
      [Pin 2 ]  3V3  ── 3.3V Power Out            [Pin 2 ]  TX   ── GPIO 43 (UART0 TX)
      [Pin 3 ]  RST  ── Reset (CHIP_PU)           [Pin 3 ]  RX   ── GPIO 44 (UART0 RX)
-     [Pin 4 ]  4    ── GPIO 4  [Mic SD]          [Pin 4 ]  1    ── GPIO 1  [Ultrasonic TRIG]
-     [Pin 5 ]  5    ── GPIO 5  [Mic WS]          [Pin 5 ]  2    ── GPIO 2  [Touch Screw]
-     [Pin 6 ]  6    ── GPIO 6  [Mic SCK]         [Pin 6 ]  42   ── GPIO 42 [Ultrasonic ECHO]
+     [Pin 4 ]  4    ── GPIO 4  [Mic WS]          [Pin 4 ]  1    ── GPIO 1  [Ultrasonic TRIG]
+     [Pin 5 ]  5    ── GPIO 5  [Mic SCK]         [Pin 5 ]  2    ── GPIO 2  [Touch Screw]
+     [Pin 6 ]  6    ── GPIO 6  [Mic SD]          [Pin 6 ]  42   ── GPIO 42 [Ultrasonic ECHO]
      [Pin 7 ]  7    ── GPIO 7  [Amp DIN]         [Pin 7 ]  41   ── GPIO 41 (open — no ADC)
      [Pin 8 ]  15   ── GPIO 15 [Amp BCLK]        [Pin 8 ]  40   ── GPIO 40 [TFT RST]
      [Pin 9 ]  16   ── GPIO 16 [Amp LRC]         [Pin 9 ]  39   ── GPIO 39 [TFT DC]
@@ -63,9 +63,9 @@ Official 44-pin header layout for the **ESP32-S3 DevKitC-1** board (USB ports fa
 | :---: | :--- | :--- | :--- | :--- | :---: | :--- | :---: |
 | **GPIO 1** | `PIN_USONIC_TRIG` | Obstacle Sensing | HC-SR04 / HC-SR04P `TRIG` | **Right J3 Pin 4** | Output | 10µs Digital Pulse | 3.3V Logic |
 | **GPIO 2** | `PIN_TOUCH_PAD` | Touch Sensor | Top Brass Standoff Screw | **Right J3 Pin 5** | Input | `TOUCH2` Capacitive | 3.3V Logic |
-| **GPIO 4** | `PIN_MIC_SD` | Ears (Microphone) | INMP441 / MSM261 `SD` | **Left J1 Pin 4** | Input | I2S0 Serial Data | 3.3V Logic |
-| **GPIO 5** | `PIN_MIC_WS` | Ears (Microphone) | INMP441 / MSM261 `WS` | **Left J1 Pin 5** | Output | I2S0 Word Select | 3.3V Logic |
-| **GPIO 6** | `PIN_MIC_SCK` | Ears (Microphone) | INMP441 / MSM261 `SCK` | **Left J1 Pin 6** | Output | I2S0 Bit Clock | 3.3V Logic |
+| **GPIO 4** | `PIN_MIC_WS` | Ears (Microphone) | INMP441 / MSM261 `WS` | **Left J1 Pin 4** | Output | I2S0 Word Select | 3.3V Logic |
+| **GPIO 5** | `PIN_MIC_SCK` | Ears (Microphone) | INMP441 / MSM261 `SCK` | **Left J1 Pin 5** | Output | I2S0 Bit Clock | 3.3V Logic |
+| **GPIO 6** | `PIN_MIC_SD` | Ears (Microphone) | INMP441 / MSM261 `SD` | **Left J1 Pin 6** | Input | I2S0 Serial Data | 3.3V Logic |
 | **GPIO 7** | `PIN_AMP_DIN` | Mouth (Audio Amp) | MAX98357A `DIN` | **Left J1 Pin 7** | Output | I2S1 Audio Data | 3.3V Logic |
 | **GPIO 8** | `PIN_CLIFF_BACK_L` | Edge Safety | Back TCRT5000 `D0` | **Left J1 Pin 12** (silkscreen `8`) | Input | AnalogRead of D0 (`ADC_2_5db`, desk ~315 / cliff >320) | 3.3V Logic |
 | **GPIO 9** | `PIN_MOT_BIN2` | N20 Drive (Right) | DRV8833 `BIN2` | **Left J1 Pin 15** (silkscreen `9`) | Output | PWM / Direction | 3.3V Logic |
@@ -128,7 +128,7 @@ This DRV8833 breakout has **3× NC** (leave open), **no PWMA/PWMB**, and **no VC
  │  • ESP32-S3 DevKitC-1 (Core Microcontroller)                           │
  │  • ST7789 1.3" IPS Display (Face) ──── SCK17 MOSI18 DC39 RST40 BLK11 │
  │  • (head VL53L0X removed — GPIO 8 is back cliff D0)                    │
- │  • INMP441 MEMS Microphone (Ears) ──── SD4 / WS5 / SCK6                │
+ │  • INMP441 MEMS Microphone (Ears) ──── SD6 / WS4 / SCK5                │
  │  • Top Brass Standoff Screw       ──── GPIO 2 (TOUCH2)                 │
  └────────────────────────────────────┬───────────────────────────────────┘
                                       │
@@ -298,9 +298,9 @@ VL53L0X is uninstalled. **GPIO 8** is back TCRT `D0`. **GPIO 41** is left open.
 | :--- | :--- | :--- |
 | **VDD** | **`3V3`** | Clean logic power |
 | **GND** | **`GND`** | Audio ground |
-| **SD** | **`GPIO 4`** | Sound cluster |
-| **WS** | **`GPIO 5`** | Sound cluster |
-| **SCK** | **`GPIO 6`** | Sound cluster |
+| **SD** | **`GPIO 6`** | Sound cluster (as-soldered) |
+| **WS** | **`GPIO 4`** | Sound cluster (as-soldered) |
+| **SCK** | **`GPIO 5`** | Sound cluster (as-soldered) |
 | **L/R** | **`GND`** | Left channel |
 
 ---

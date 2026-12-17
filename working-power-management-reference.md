@@ -1,12 +1,12 @@
 # Working Power Management Reference
 
-## 0. LOCKED CURRENT STABLE — **1.3.100** (DO NOT REGRESS)
+## 0. LOCKED CURRENT STABLE — **1.4.0** (DO NOT REGRESS)
 
-**This section is authoritative for live firmware.** Historical §1–9 below explain *why* (1.3.37 soft-boot ancestor + emotion-cue regressions). Agents must maintain **1.3.100** values unless the user explicitly authorizes a change **and** re-validates on battery-only pack.
+**This section is authoritative for live firmware.** Historical §1–9 below explain *why* (1.3.37 soft-boot ancestor + emotion-cue regressions). Agents must maintain **1.4.0** values unless the user explicitly authorizes a change **and** re-validates on battery-only pack.
 
 | Item | Locked value |
 | :--- | :--- |
-| **Current lock build** | **1.3.100** — user-confirmed stable on battery (2026-12-17): fixed motor LEDC channels, equal L/R duty, 42% auto/escape floor, safety face during escape |
+| **Current lock build** | **1.4.0** — user-confirmed stable on battery (2026-12-17): fixed motor LEDC channels, equal L/R duty, 42% auto/escape floor, safety face during escape |
 | Soft-boot ancestor | **1.3.37** (skip splash / no cue amp on pack) |
 | Spec pointers | `AGENTS.md` → **LOCKED Pack Power Management**; skill `penbot-power-hardware` |
 | Changelogs | `0061` (safety face + escape), `0060` (equal duty + auto floor), `0058` (fixed LEDC channels + back cliff guard), `0051` (smooth LEDC + exclusivity), `0050` (frame-chop lesson), `0049` (PWM lessons), `0040`–`0048` (BLK / web-RC) |
@@ -29,7 +29,7 @@
 | All eye pushes blocked while wheels hot | Scared/dizzy face only appeared after the escape ended |
 | Back cliff pinned at 4095 mid-run | Permanent false red zone until reboot |
 
-**Locked fix (1.3.100):** continuous **~1 kHz LEDC** on fixed channels **2–5**; web/manual breakaway floor **50%**; idle/touch/lift/escape floor **42%** (`WHEEL_AUTO_BREAKAWAY_PCT`, passed with `allowSoft`); identical L/R duty and simultaneous start; SoftAP cruise ≥ breakaway with ease/micro-coast; **hard exclusivity**; eye SPI frozen while wheels hot on pack **except** safety faces, which push with the motors coasted.
+**Locked fix (1.4.0):** continuous **~1 kHz LEDC** on fixed channels **2–5**; web/manual breakaway floor **50%**; idle/touch/lift/escape floor **42%** (`WHEEL_AUTO_BREAKAWAY_PCT`, passed with `allowSoft`); identical L/R duty and simultaneous start; SoftAP cruise ≥ breakaway with ease/micro-coast; **hard exclusivity**; eye SPI frozen while wheels hot on pack **except** safety faces, which push with the motors coasted.
 
 ### 0.1 Flat pack backlight (no brightness spike → reboot)
 
@@ -50,9 +50,9 @@
 | Constant | Value |
 | :--- | :--- |
 | `BOOT_PACK_SKIP_WELCOME` | **1** |
-| `BOOT_PACK_LIGHT_WELCOME` | **0** |
+| `BOOT_PACK_LIGHT_WELCOME` | **1** (1.4.1, pending battery validation) — silent welcome in the live loop after SoftAP is up; BLK 4, settle eye cadence, `BOOT_PACK_WELCOME_MS` **2400**; boot-time splash still skipped |
 | `BOOT_PACK_SKIP_AMP_BEEP` / `SKIP_GREETING` | **1** |
-| `PENBOT_CUES_ON_PACK` | **0** (emotion chirps / boot jingle / ack chirp off) |
+| `PENBOT_CUES_ON_PACK` | **1** (1.4.1, pending battery validation) — emotion chirps on, sound-first: park wheels + neck → face → cue → motion only after the sound ends + `CUE_MOTION_SETTLE_MS` **250**. Amp starts only when `!penbotMotionHold()`. Cliff/wall escape moves first and cancels a queued cue. Boot jingle / boot-happy cue / ack chirp stay off. `AMP_CUE_PEAK` **7600** / `_BAT` **5600**. Set **0** to return to face-only if the pack misbehaves. |
 | `BOOT_PACK_CPU_MHZ` / `PHY` | **160** |
 | Pack cold path | BLK=0 / dark SoftAP first, then eyes — never splash + Wi‑Fi + eyes together |
 

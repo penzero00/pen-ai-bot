@@ -1,4 +1,4 @@
-# 0061 — 1.3.100 Scared face during escape; escape reverse actually moves
+# 0061 — 1.4.0 Scared face during escape; escape reverse actually moves
 
 - **Date/Time:** 2026-12-17 18:50 +08:00
 - **AI model:** Claude Opus 5.5
@@ -24,7 +24,7 @@ Wheels stable on 1.3.99. Ultrasonic reads correctly, but the red-zone reaction (
 
 ## Lock update (18:55 +08:00)
 
-User confirmed 1.3.100 stable on battery and authorized re-locking. `AGENTS.md` (LOCKED Pack Power Management), `working-power-management-reference.md` §0 and `.agents/skills/penbot-power-hardware/SKILL.md` now carry the 1.3.100 values and the new bans (no L/R trim or stagger, fixed motor LEDC channels, auto/escape floor 42%, safety-face push with motor coast, back-cliff fault guard). Docs only; no firmware change.
+User confirmed 1.4.0 stable on battery and authorized re-locking. `AGENTS.md` (LOCKED Pack Power Management), `working-power-management-reference.md` §0 and `.agents/skills/penbot-power-hardware/SKILL.md` now carry the 1.4.0 values and the new bans (no L/R trim or stagger, fixed motor LEDC channels, auto/escape floor 42%, safety-face push with motor coast, back-cliff fault guard). Docs only; no firmware change.
 
 ## Verification
 
