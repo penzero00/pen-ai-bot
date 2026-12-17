@@ -58,8 +58,8 @@
 #define PENBOT_MODEL_VERSION   "penbot v1"
 #define PENBOT_WAKE_NAME       "Chuwi"
 #define PENBOT_FIRMWARE_NAME   "PenBot Core Multi-Provider AI"
-#define PENBOT_FIRMWARE_VERSION "1.4.17"
-#define PENBOT_FIRMWARE_RELEASE "fix false yes + restore web/idle/danger wheels; session lock only after real wake"
+#define PENBOT_FIRMWARE_VERSION "1.4.24"
+#define PENBOT_FIRMWARE_RELEASE "Nav Control normal size; Face Touch card matches eyes height"
 // Mic + speaker diagnostic build (env:voice-diag sets this to 1). Normal
 // firmware must leave it 0.
 #ifndef PENBOT_VOICE_DIAG

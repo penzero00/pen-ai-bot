@@ -4,9 +4,9 @@
 #include <Arduino.h>
 
 AiSettings globalAiSettings = {
-    "freellmapi",
-    "qwen/qwen3.5-max:free",
-    "http://192.168.1.20:3001/v1",
+    "gemini",
+    "gemini-flash-latest",
+    "https://generativelanguage.googleapis.com",
     "",
     "",
     true,
@@ -45,13 +45,10 @@ static void diagNote(char* dst, size_t len, const char* fmt, ...) {
 }
 extern volatile bool voiceTestReq;
 
-// The Qwen model from FreeLLMAPI. Custom providers fall back here on failure.
+// Legacy id kept only so old dead branches compile; never loadable (Gemini + Groq + NexusLink).
 static const char* kQwenProvider = "freellmapi";
-static const char* kQwenModel = "qwen/qwen3.5-max:free";
-static const char* kQwenUrl = "http://192.168.1.20:3001/v1";
-static const char* const kAiProviders[] = {
-    "gemini", "groq", "openai", "azurefoundry", "copilotrelay", "anthropic",
-    "deepseek", "ollama", "freellmapi", "nexuslink", "custom"};
+// Supported providers: Gemini, Groq, and optional NexusLink.
+static const char* const kAiProviders[] = {"gemini", "groq", "nexuslink"};
 static constexpr size_t kAiProviderCount = sizeof(kAiProviders) / sizeof(kAiProviders[0]);
 
 static volatile bool linkCheckReq = false;
@@ -71,15 +68,6 @@ static QuotaHeaders lastQuotaHeaders = {};
 static AiUsageStatus providerUsage[kAiProviderCount] = {};
 static AiUsageStatus lastActiveUsage = {};
 
-static void fillQwen(AiSettings* cfg) {
-  strlcpy(cfg->provider, kQwenProvider, sizeof(cfg->provider));
-  strlcpy(cfg->model, kQwenModel, sizeof(cfg->model));
-  String url = prefs.getString("aiFbUrl", kQwenUrl);
-  String key = prefs.getString("aiFbKey", "");
-  strlcpy(cfg->baseUrl, url.length() ? url.c_str() : kQwenUrl, sizeof(cfg->baseUrl));
-  if (key.length() >= 8) strlcpy(cfg->apiKey, key.c_str(), sizeof(cfg->apiKey));
-}
-
 static int providerIndex(const char* provider) {
   for (size_t i = 0; i < kAiProviderCount; ++i)
     if (provider && strcasecmp(provider, kAiProviders[i]) == 0) return (int)i;
@@ -91,69 +79,89 @@ static void providerPrefKey(char* out, size_t outLen, const char* prefix,
   snprintf(out, outLen, "%s%s", prefix, provider ? provider : "");
 }
 
-static bool providerHasCredentials(const char* provider) {
-  if (!provider || !provider[0]) return false;
-  char keyName[16];
-  providerPrefKey(keyName, sizeof(keyName), "k_", provider);
-  String key = prefs.getString(keyName, "");
-  if (key.length() >= 8) return true;
-  if (strcasecmp(provider, "ollama") == 0) {
-    char urlName[16], modelName[16];
-    providerPrefKey(urlName, sizeof(urlName), "u_", provider);
-    providerPrefKey(modelName, sizeof(modelName), "m_", provider);
-    return prefs.isKey(urlName) && prefs.isKey(modelName);
+// --- Gemini + Groq multi-key rotation ---------------------------------------
+// Slot 0 = k_<p> (legacy single key), slots 1..4 = k_<p>1..k_<p>4.
+// One shared RAM slot drives both providers: turn 1 uses key 1 of each, turn 2
+// key 2, … key 5, then back to key 1. A provider with fewer keys wraps to its
+// next saved key. RAM-only (no NVS write per turn); reboot restarts at key 1.
+static volatile uint8_t gAiKeySlot = 0;
+
+static bool isMultiKeyProvider(const char* provider) {
+  return provider && (strcasecmp(provider, "gemini") == 0 || strcasecmp(provider, "groq") == 0);
+}
+
+static bool isSupportedProvider(const char* provider) {
+  return isMultiKeyProvider(provider) || (provider && strcasecmp(provider, "nexuslink") == 0);
+}
+
+static void providerSlotKeyName(char* out, size_t outLen, const char* provider, uint8_t slot) {
+  if (slot == 0)
+    snprintf(out, outLen, "k_%s", provider);
+  else
+    snprintf(out, outLen, "k_%s%u", provider, (unsigned)slot);
+}
+
+static String providerSlotKey(const char* provider, uint8_t slot) {
+  if (!isSupportedProvider(provider) || slot >= AI_KEY_SLOTS) return String();
+  if (!isMultiKeyProvider(provider) && slot > 0) return String();
+  const char* canon = strcasecmp(provider, "groq") == 0 ? "groq"
+                    : strcasecmp(provider, "gemini") == 0 ? "gemini"
+                                                          : "nexuslink";
+  char name[16];
+  providerSlotKeyName(name, sizeof(name), canon, slot);
+  String key = prefs.isKey(name) ? prefs.getString(name, "") : String();
+  if (slot == 0 && key.length() < 8 && strcmp(canon, "groq") == 0 && prefs.isKey("aiGroqKey"))
+    key = prefs.getString("aiGroqKey", "");
+  return key.length() >= 8 ? key : String();
+}
+
+static uint8_t providerKeyCount(const char* provider) {
+  if (!isMultiKeyProvider(provider)) return providerSlotKey(provider, 0).length() ? 1 : 0;
+  uint8_t n = 0;
+  for (uint8_t s = 0; s < AI_KEY_SLOTS; ++s)
+    if (providerSlotKey(provider, s).length()) ++n;
+  return n;
+}
+
+// Key for the current rotation slot; if that slot is empty, the next saved one.
+static String providerRotatedKey(const char* provider) {
+  if (!isMultiKeyProvider(provider)) return providerSlotKey(provider, 0);
+  const uint8_t start = gAiKeySlot % AI_KEY_SLOTS;
+  for (uint8_t i = 0; i < AI_KEY_SLOTS; ++i) {
+    String key = providerSlotKey(provider, (uint8_t)((start + i) % AI_KEY_SLOTS));
+    if (key.length()) return key;
   }
-  return false;
+  return String();
+}
+
+static bool providerHasCredentials(const char* provider) {
+  if (!isSupportedProvider(provider)) return false;
+  if (isMultiKeyProvider(provider)) return providerRotatedKey(provider).length() > 0;
+  return providerSlotKey("nexuslink", 0).length() > 0;
 }
 
 static bool loadProviderProfile(AiSettings* cfg, const char* provider) {
-  if (!cfg || !provider || !provider[0]) return false;
-  char keyName[16], urlName[16], modelName[16];
-  providerPrefKey(keyName, sizeof(keyName), "k_", provider);
+  if (!cfg || !isSupportedProvider(provider)) return false;
+  const bool groq = strcasecmp(provider, "groq") == 0;
+  const bool nexus = strcasecmp(provider, "nexuslink") == 0;
+  provider = groq ? "groq" : (nexus ? "nexuslink" : "gemini");
+  char urlName[16], modelName[16];
   providerPrefKey(urlName, sizeof(urlName), "u_", provider);
   providerPrefKey(modelName, sizeof(modelName), "m_", provider);
-  String key = prefs.getString(keyName, "");
-  if (!key.length() && strcasecmp(provider, "groq") == 0) key = prefs.getString("aiGroqKey", "");
-  if (!key.length() && strcasecmp(provider, kQwenProvider) == 0) key = prefs.getString("aiFbKey", "");
-  if (key.length() < 8 && strcasecmp(provider, "ollama") != 0) return false;
+  String key = nexus ? providerSlotKey("nexuslink", 0) : providerRotatedKey(provider);
+  if (key.length() < 8) return false;
 
-  String url = prefs.getString(urlName, "");
-  String model = prefs.getString(modelName, "");
-  if (!url.length() || !model.length()) {
-    if (strcasecmp(provider, "gemini") == 0) {
-      if (!url.length()) url = "https://generativelanguage.googleapis.com";
-      if (!model.length()) model = "gemini-flash-latest";
-    } else if (strcasecmp(provider, "azurefoundry") == 0) {
-      if (!url.length()) url = "https://YOUR-RESOURCE.services.ai.azure.com";
-      if (!model.length()) model = "your-deployment-name";
-    } else if (strcasecmp(provider, "copilotrelay") == 0) {
-      if (!url.length()) url = "http://192.168.1.20:43117/v1";
-      if (!model.length()) model = "auto";
-    } else if (strcasecmp(provider, "groq") == 0) {
-      if (!url.length()) url = "https://api.groq.com/openai/v1";
-      // Default only when unset — user/NVS model is never overwritten here.
-      if (!model.length()) model = "openai/gpt-oss-20b";
-    } else if (strcasecmp(provider, "openai") == 0) {
-      if (!url.length()) url = "https://api.openai.com/v1";
-      if (!model.length()) model = "gpt-4o-mini";
-    } else if (strcasecmp(provider, "anthropic") == 0) {
-      if (!url.length()) url = "https://api.anthropic.com/v1";
-      if (!model.length()) model = "claude-3-5-sonnet-20241022";
-    } else if (strcasecmp(provider, "deepseek") == 0) {
-      if (!url.length()) url = "https://api.deepseek.com/v1";
-      if (!model.length()) model = "deepseek-chat";
-    } else if (strcasecmp(provider, "ollama") == 0) {
-      if (!url.length()) url = "http://localhost:11434/v1";
-      if (!model.length()) model = "llama3.2";
-    } else if (strcasecmp(provider, kQwenProvider) == 0) {
-      if (!url.length()) url = prefs.getString("aiFbUrl", kQwenUrl);
-      if (!model.length()) model = kQwenModel;
-    } else if (strcasecmp(provider, "nexuslink") == 0) {
-      if (!model.length()) model = "nexuslink";
-    } else {
-      if (!url.length()) url = "https://api.openai.com/v1";
-      if (!model.length()) model = "custom-model";
-    }
+  String url = prefs.isKey(urlName) ? prefs.getString(urlName, "") : String();
+  String model = prefs.isKey(modelName) ? prefs.getString(modelName, "") : String();
+  if (groq) {
+    if (!url.length()) url = "https://api.groq.com/openai/v1";
+    // Default only when unset — user/NVS model is never overwritten here.
+    if (!model.length()) model = "openai/gpt-oss-20b";
+  } else if (nexus) {
+    if (!model.length()) model = "nexuslink";
+  } else {
+    if (!url.length()) url = "https://generativelanguage.googleapis.com";
+    if (!model.length()) model = "gemini-flash-latest";
   }
   strlcpy(cfg->provider, provider, sizeof(cfg->provider));
   strlcpy(cfg->apiKey, key.c_str(), sizeof(cfg->apiKey));
@@ -162,10 +170,8 @@ static bool loadProviderProfile(AiSettings* cfg, const char* provider) {
   return true;
 }
 
-// Cloud-first order. NexusLink is intentional/manual only — never a fallback.
-static const char* kCloudProviderOrder[] = {
-    "groq", "gemini", "openai", "deepseek", "anthropic", "azurefoundry",
-    "copilotrelay", "freellmapi", "ollama", "custom"};
+// Cloud failover order (Gemini + Groq only).
+static const char* kCloudProviderOrder[] = {"groq", "gemini"};
 
 static bool isNexusLinkProvider(const char* provider) {
   return provider && strcasecmp(provider, "nexuslink") == 0;
@@ -189,9 +195,10 @@ static bool nextSavedProvider(AiSettings* cfg, uint16_t* triedMask) {
   return false;
 }
 
-// If NexusLink is selected but any cloud key exists, switch active chat to cloud.
+// If NexusLink is selected and home Wi-Fi is connected with a saved cloud key, switch active chat to cloud.
 static bool preferCloudOverNexusLink(AiSettings* cfg, bool persist) {
   if (!cfg || !isNexusLinkProvider(cfg->provider)) return false;
+  if (WiFi.status() != WL_CONNECTED) return false;
   AiSettings cloud = {};
   for (const char* name : kCloudProviderOrder) {
     if (!providerHasCredentials(name)) continue;
@@ -384,49 +391,18 @@ static bool looksLikeGeminiKey(const char* key) {
   return key && (strncmp(key, "AQ.", 3) == 0 || strncmp(key, "AIza", 4) == 0);
 }
 
-// After Gemini 429 / NexusLink down: prefer online Groq, then Gemini, then FreeLLMAPI.
-// Never selects NexusLink.
+// After Gemini 429: prefer Groq (current rotated key), then Gemini. Gemini + Groq only.
 static void fillSpeechFallback(AiSettings* cfg) {
   if (!cfg) return;
   if (loadProviderProfile(cfg, "groq")) {
     Serial.println("[AI] Fallback provider: Groq profile (online STT/chat)");
     return;
   }
-  String groqKey = prefs.getString("aiGroqKey", "");
-  if (groqKey.length() < 8) {
-    String fb = prefs.getString("aiFbKey", "");
-    if (fb.startsWith("gsk_")) groqKey = fb;
-  }
-  if (groqKey.length() < 8) {
-    String primary = prefs.getString("aiKey", "");
-    if (primary.startsWith("gsk_")) groqKey = primary;
-  }
-  if (groqKey.length() < 8) groqKey = prefs.getString("k_groq", "");
-  if (groqKey.length() >= 8) {
-    strlcpy(cfg->provider, "groq", sizeof(cfg->provider));
-    strlcpy(cfg->model, "openai/gpt-oss-20b", sizeof(cfg->model));
-    strlcpy(cfg->baseUrl, "https://api.groq.com/openai/v1", sizeof(cfg->baseUrl));
-    strlcpy(cfg->apiKey, groqKey.c_str(), sizeof(cfg->apiKey));
-    Serial.println("[AI] Fallback provider: Groq (online STT)");
-    return;
-  }
   if (loadProviderProfile(cfg, "gemini")) {
     Serial.println("[AI] Fallback provider: Gemini profile");
     return;
   }
-  String gemKey = prefs.getString("aiKey", "");
-  if (!looksLikeGeminiKey(gemKey.c_str())) gemKey = prefs.getString("k_gemini", "");
-  if (looksLikeGeminiKey(gemKey.c_str())) {
-    strlcpy(cfg->provider, "gemini", sizeof(cfg->provider));
-    strlcpy(cfg->model, "gemini-flash-latest", sizeof(cfg->model));
-    strlcpy(cfg->baseUrl, "https://generativelanguage.googleapis.com",
-            sizeof(cfg->baseUrl));
-    strlcpy(cfg->apiKey, gemKey.c_str(), sizeof(cfg->apiKey));
-    Serial.println("[AI] Fallback provider: Gemini (aiKey)");
-    return;
-  }
-  fillQwen(cfg);
-  Serial.printf("[AI] Fallback provider: %s @ %s\n", cfg->provider, cfg->baseUrl);
+  Serial.println("[AI] Fallback provider: none (no Gemini/Groq key saved)");
 }
 
 // Pick any saved cloud provider. Never returns NexusLink.
@@ -2870,6 +2846,8 @@ bool sttGeminiHeardOnly(const int16_t* pcm, size_t samples, char* heardOut, size
   cfg = globalAiSettings;
   pinGemini(&cfg);
   unlockAi();
+  // Primary may be Groq: still use the Gemini profile (current rotated key).
+  if (!geminiKey(cfg.apiKey) && loadProviderProfile(&cfg, "gemini")) pinGemini(&cfg);
   if (!geminiKey(cfg.apiKey)) return false;
 
   UrlParts url;
@@ -3055,11 +3033,7 @@ static bool sttHasGemini() {
 }
 
 static bool sttHasLan() {
-  if ((int32_t)(millis() - lanSttFailUntil) < 0) return false;
-  AiSettings cfg = {};
-  fillQwen(&cfg);
-  UrlParts url;
-  return parseUrl(cfg.baseUrl, &url) && hostLooksLan(url.host) && cfg.apiKey[0];
+  return false;  // LAN FreeLLMAPI STT removed (Gemini + Groq only)
 }
 
 static bool sttEngineReady(int id) {
@@ -3087,11 +3061,7 @@ static bool sttRunEngine(int id, const int16_t* pcm, size_t samples, char* heard
     case STT_GEMINI:
       return sttGeminiHeardOnly(pcm, samples, heardOut, heardLen);
     case STT_LAN:
-      fillQwen(&cfg);
-      if (sttWhisperOnce(cfg, pcm, samples, heardOut, heardLen)) return true;
-      lanSttFailUntil = millis() + 30000UL;
-      Serial.println("[CMD] LAN STT failed — cooldown 30s");
-      return false;
+      return false;  // removed provider
     case STT_PUBLIC:
       return sttPublicWhisper(pcm, samples, heardOut, heardLen);
     default:
@@ -3388,6 +3358,7 @@ void TaskAiVoice(void* /*arg*/) {
               }
               aiSetPhase("listen", phrase, spoken);
             }
+            aiRotateApiKeys();  // AI turn done → next Gemini/Groq key
           } else {
             Serial.println("[CMD] Injected phrase: say wake name + command/chat");
             aiSetPhase("listen", phrase, nullptr);
@@ -3720,6 +3691,9 @@ void TaskAiVoice(void* /*arg*/) {
 #endif
     if (!sttOk) {
       Serial.println("[CMD] No transcript — AI chat not consulted");
+      if (strstr(gDiagStt, "429") || strstr(gDiagStt, "401") || strstr(gDiagStt, "403")) {
+        aiRotateApiKeys();
+      }
       penbotClearEarBusy();
       gDiagStage = "LISTENING";
       if (inConvo) {
@@ -3751,6 +3725,7 @@ void TaskAiVoice(void* /*arg*/) {
       appendHistory("user", heard_);
       appendHistory("bot", "(local)");
       penbotClearEarBusy();
+      aiRotateApiKeys();  // Voice command done → next Gemini/Groq key
       gDiagStage = "LISTENING";
       nextListenMs = millis() + 400;
       continue;
@@ -3846,6 +3821,7 @@ void TaskAiVoice(void* /*arg*/) {
         bumpConvo();
         penbotClearEarBusy();
         aiSetPhase("listen", heard_, spoken[0] ? spoken : nullptr);
+        aiRotateApiKeys();  // Voice turn done → next Gemini/Groq key
         gDiagStage = "LISTENING";
         nextListenMs = millis() + 400;
         continue;
@@ -3868,6 +3844,7 @@ void TaskAiVoice(void* /*arg*/) {
     bumpConvo();
     penbotClearEarBusy();
     aiSetPhase("listen", heard_, spoken);
+    aiRotateApiKeys();  // Voice turn done → next Gemini/Groq key
     Serial.printf("[AI] Chat reply heard=\"%s\"\n", heard_);
     // 5 s silence window for a follow-up (no wake name). Motion stays locked.
     gDiagStage = "LISTENING";
@@ -4670,6 +4647,11 @@ void aiNoteVoice(const char* name, float pitch, float speed, uint8_t volume, uin
 }
 
 void aiNoteProvider(const char* provider, const char* baseUrl, const char* model) {
+  // Gemini + Groq only; ignore any other provider id from old dashboards.
+  if (provider && provider[0] && !isSupportedProvider(provider)) {
+    Serial.printf("[AI] Provider %s ignored (Gemini/Groq only)\n", provider);
+    return;
+  }
   lockAi();
   if (provider && provider[0]) {
     copySafe(globalAiSettings.provider, sizeof(globalAiSettings.provider), provider, false);
@@ -4767,15 +4749,34 @@ void aiCopyPrimaryProvider(char* provider, size_t providerLen) {
 void aiCopyProviderConfig(const char* provider, char* baseUrl, size_t baseUrlLen, char* model,
                           size_t modelLen) {
   if (!provider || !baseUrl || !baseUrlLen || !model || !modelLen) return;
+  baseUrl[0] = model[0] = 0;
+  if (!isSupportedProvider(provider)) return;
+  const bool groq = strcasecmp(provider, "groq") == 0;
+  const bool nexus = strcasecmp(provider, "nexuslink") == 0;
+  const char* canon = groq ? "groq" : (nexus ? "nexuslink" : "gemini");
   lockAi();
-  AiSettings profile = globalAiSettings;
-  if (loadProviderProfile(&profile, provider)) {
-    strlcpy(baseUrl, profile.baseUrl, baseUrlLen);
-    strlcpy(model, profile.model, modelLen);
-  } else {
-    baseUrl[0] = model[0] = 0;
-  }
+  char urlName[16], modelName[16];
+  providerPrefKey(urlName, sizeof(urlName), "u_", canon);
+  providerPrefKey(modelName, sizeof(modelName), "m_", canon);
+  String url = prefs.isKey(urlName) ? prefs.getString(urlName, "") : String();
+  String mod = prefs.isKey(modelName) ? prefs.getString(modelName, "") : String();
   unlockAi();
+  if (!url.length()) {
+    if (groq)
+      url = "https://api.groq.com/openai/v1";
+    else if (!nexus)
+      url = "https://generativelanguage.googleapis.com";
+  }
+  if (!mod.length()) {
+    if (groq)
+      mod = "openai/gpt-oss-20b";
+    else if (nexus)
+      mod = "nexuslink";
+    else
+      mod = "gemini-flash-latest";
+  }
+  strlcpy(baseUrl, url.c_str(), baseUrlLen);
+  strlcpy(model, mod.c_str(), modelLen);
 }
 
 void aiCopyProviderKey(const char* provider, char* apiKey, size_t apiKeyLen) {
@@ -4788,6 +4789,156 @@ void aiCopyProviderKey(const char* provider, char* apiKey, size_t apiKeyLen) {
     strlcpy(apiKey, profile.apiKey, apiKeyLen);
   }
   unlockAi();
+}
+
+// Primary chat brain: Gemini when it has any key, else Groq, else NexusLink.
+// Groq stays the first STT engine whenever configured. Caller holds lockAi().
+static void reconcilePrimaryLocked(bool persist) {
+  const char* want = providerKeyCount("gemini")      ? "gemini"
+                     : providerKeyCount("groq")      ? "groq"
+                     : providerKeyCount("nexuslink") ? "nexuslink"
+                                                     : "gemini";
+  AiSettings prof = globalAiSettings;
+  if (loadProviderProfile(&prof, want)) {
+    strlcpy(globalAiSettings.provider, prof.provider, sizeof(globalAiSettings.provider));
+    strlcpy(globalAiSettings.baseUrl, prof.baseUrl, sizeof(globalAiSettings.baseUrl));
+    strlcpy(globalAiSettings.model, prof.model, sizeof(globalAiSettings.model));
+    strlcpy(globalAiSettings.apiKey, prof.apiKey, sizeof(globalAiSettings.apiKey));
+  } else {
+    strlcpy(globalAiSettings.provider, "gemini", sizeof(globalAiSettings.provider));
+    strlcpy(globalAiSettings.baseUrl, "https://generativelanguage.googleapis.com",
+            sizeof(globalAiSettings.baseUrl));
+    strlcpy(globalAiSettings.model, "gemini-flash-latest", sizeof(globalAiSettings.model));
+    globalAiSettings.apiKey[0] = 0;
+  }
+  if (sameText(globalAiSettings.provider, "gemini")) pinGemini(&globalAiSettings);
+  normalizeProviderEndpoint(&globalAiSettings);
+  if (persist) {
+    if (prefs.getString("aiProv", "") != globalAiSettings.provider)
+      prefs.putString("aiProv", globalAiSettings.provider);
+    if (prefs.getString("aiUrl", "") != globalAiSettings.baseUrl)
+      prefs.putString("aiUrl", globalAiSettings.baseUrl);
+    if (prefs.getString("aiModel", "") != globalAiSettings.model)
+      prefs.putString("aiModel", globalAiSettings.model);
+  }
+}
+
+void aiNoteProviderKeys(const char* provider, const char* const* keys, size_t count,
+                        const char* model) {
+  if (!isMultiKeyProvider(provider)) return;
+  const char* p = strcasecmp(provider, "groq") == 0 ? "groq" : "gemini";
+  uint8_t stored = 0;
+  lockAi();
+  for (uint8_t slot = 0; slot < AI_KEY_SLOTS; ++slot) {
+    char name[16];
+    providerSlotKeyName(name, sizeof(name), p, slot);
+    const char* k = (keys && slot < count) ? keys[slot] : nullptr;
+    if (k && strlen(k) >= 8 && strlen(k) < sizeof(globalAiSettings.apiKey)) {
+      if (prefs.getString(name, "") != k) prefs.putString(name, k);
+      ++stored;
+    } else if (prefs.isKey(name)) {
+      prefs.remove(name);
+    }
+  }
+  if (strcmp(p, "groq") == 0) {
+    // Legacy STT mirror follows key 1 (or is cleared with it).
+    if (stored && prefs.isKey("k_groq")) {
+      if (prefs.getString("aiGroqKey", "") != prefs.getString("k_groq", ""))
+        prefs.putString("aiGroqKey", prefs.getString("k_groq", ""));
+    } else if (prefs.isKey("aiGroqKey")) {
+      prefs.remove("aiGroqKey");
+    }
+  }
+  if (model && model[0]) {
+    char modelName[16];
+    providerPrefKey(modelName, sizeof(modelName), "m_", p);
+    char clean[48];
+    copySafe(clean, sizeof(clean), model, true);
+    if (clean[0] && prefs.getString(modelName, "") != clean) prefs.putString(modelName, clean);
+  }
+  unlockAi();
+  Serial.printf("[AI] %s keys saved: %u of %u\n", p, (unsigned)stored, (unsigned)AI_KEY_SLOTS);
+}
+
+void aiNoteNexusLink(const char* baseUrl, const char* model, const char* key) {
+  lockAi();
+  if (baseUrl) {
+    char cleanUrl[96];
+    copySafe(cleanUrl, sizeof(cleanUrl), baseUrl, false);
+    if (cleanUrl[0]) {
+      if (prefs.getString("u_nexuslink", "") != cleanUrl) prefs.putString("u_nexuslink", cleanUrl);
+    } else if (prefs.isKey("u_nexuslink")) {
+      prefs.remove("u_nexuslink");
+    }
+  }
+  {
+    char cleanModel[48];
+    copySafe(cleanModel, sizeof(cleanModel), (model && model[0]) ? model : "nexuslink", true);
+    if (cleanModel[0] && prefs.getString("m_nexuslink", "") != cleanModel)
+      prefs.putString("m_nexuslink", cleanModel);
+  }
+  if (key) {
+    if (strlen(key) >= 8 && strlen(key) < sizeof(globalAiSettings.apiKey)) {
+      if (prefs.getString("k_nexuslink", "") != key) prefs.putString("k_nexuslink", key);
+    } else if (key[0] == 0 && prefs.isKey("k_nexuslink")) {
+      prefs.remove("k_nexuslink");
+    }
+  }
+  unlockAi();
+  Serial.printf("[AI] NexusLink saved (key=%s)\n", (key && strlen(key) >= 8) ? "yes" : "no");
+}
+
+void aiApplyKeySave() {
+  lockAi();
+  gAiKeySlot = 0;  // restart the cycle at key 1
+  reconcilePrimaryLocked(true);
+  const bool haveKey = globalAiSettings.apiKey[0] != 0;
+  if (haveKey && !globalAiSettings.listen) {
+    globalAiSettings.listen = true;
+    prefs.putUChar("aiListen", 1);
+  }
+  unlockAi();
+  Serial.printf("[AI] Keys applied: primary %s, gemini %u keys, groq %u keys, nexuslink %u, slot 1\n",
+                globalAiSettings.provider, (unsigned)providerKeyCount("gemini"),
+                (unsigned)providerKeyCount("groq"), (unsigned)providerKeyCount("nexuslink"));
+  if (haveKey && houseWifiUp()) aiVoiceSay("ok", EMOTION_HAPPY);
+}
+
+void aiCopyProviderKeySlot(const char* provider, uint8_t slot, char* apiKey, size_t apiKeyLen) {
+  if (!apiKey || apiKeyLen == 0) return;
+  apiKey[0] = 0;
+  lockAi();
+  const String k = providerSlotKey(provider, slot);
+  unlockAi();
+  if (k.length()) strlcpy(apiKey, k.c_str(), apiKeyLen);
+}
+
+uint8_t aiCurrentKeySlot() { return gAiKeySlot % AI_KEY_SLOTS; }
+
+void aiRotateApiKeys() {
+  const uint8_t cur = gAiKeySlot % AI_KEY_SLOTS;
+  uint8_t next = 0;
+  lockAi();
+  // Next slot where Gemini or Groq has a key (skip empty slots, wrap to key 1).
+  for (uint8_t i = 1; i <= AI_KEY_SLOTS; ++i) {
+    const uint8_t s = (uint8_t)((cur + i) % AI_KEY_SLOTS);
+    if (providerSlotKey("gemini", s).length() || providerSlotKey("groq", s).length()) {
+      next = s;
+      break;
+    }
+  }
+  gAiKeySlot = next;
+  if (next != cur) {
+    groqSttCoolUntil = 0;
+    groqTtsCoolUntil = 0;
+    geminiSttCooldownUntil = 0;
+  }
+  if (isMultiKeyProvider(globalAiSettings.provider)) {
+    const String k = providerRotatedKey(globalAiSettings.provider);
+    if (k.length()) strlcpy(globalAiSettings.apiKey, k.c_str(), sizeof(globalAiSettings.apiKey));
+  }
+  unlockAi();
+  if (next != cur) Serial.printf("[AI] Key rotation: slot %u -> %u\n", cur + 1, next + 1);
 }
 
 void aiCopyUsageStatus(AiUsageStatus* status) {
@@ -4857,13 +5008,8 @@ void aiNoteTimezone(const char* region, const char* timezone) {
 
 void aiResetToDefault() {
   lockAi();
-  globalAiSettings.apiKey[0] = 0;
-  fillQwen(&globalAiSettings);
-  prefs.putString("aiProv", globalAiSettings.provider);
-  prefs.putString("aiModel", globalAiSettings.model);
-  prefs.putString("aiUrl", globalAiSettings.baseUrl);
-  prefs.putString("aiFbUrl", globalAiSettings.baseUrl);
-  prefs.putString("aiKey", globalAiSettings.apiKey);
+  gAiKeySlot = 0;
+  reconcilePrimaryLocked(true);
   unlockAi();
   Serial.printf("[AI] Reset to %s / %s\n", globalAiSettings.provider, globalAiSettings.model);
 }
@@ -4871,68 +5017,27 @@ void aiResetToDefault() {
 void aiLoadPrefs() {
   if (!aiMutex) aiMutex = xSemaphoreCreateMutex();
   if (!sayQ) sayQ = xQueueCreate(6, sizeof(SayJob));
-  String prov = prefs.getString("aiProv", globalAiSettings.provider);
-  String model = prefs.getString("aiModel", globalAiSettings.model);
-  String url = prefs.getString("aiUrl", globalAiSettings.baseUrl);
-  String key = prefs.getString("aiKey", "");
   String prompt = prefs.getString("aiPrompt", globalAiSettings.prompt);
-  strlcpy(globalAiSettings.provider, prov.c_str(), sizeof(globalAiSettings.provider));
-  strlcpy(globalAiSettings.model, model.c_str(), sizeof(globalAiSettings.model));
-  strlcpy(globalAiSettings.baseUrl, url.c_str(), sizeof(globalAiSettings.baseUrl));
-  strlcpy(globalAiSettings.apiKey, key.c_str(), sizeof(globalAiSettings.apiKey));
   strlcpy(globalAiSettings.prompt, prompt.c_str(), sizeof(globalAiSettings.prompt));
   globalAiSettings.listen = prefs.getUChar("aiListen", 1) != 0;
 
-  char selectedKeyName[16], selectedUrlName[16], selectedModelName[16];
-  providerPrefKey(selectedKeyName, sizeof(selectedKeyName), "k_", globalAiSettings.provider);
-  providerPrefKey(selectedUrlName, sizeof(selectedUrlName), "u_", globalAiSettings.provider);
-  providerPrefKey(selectedModelName, sizeof(selectedModelName), "m_", globalAiSettings.provider);
-  if (!prefs.isKey(selectedKeyName) && globalAiSettings.apiKey[0]) {
-    prefs.putString(selectedKeyName, globalAiSettings.apiKey);
-  }
-  if (!prefs.isKey(selectedUrlName) && globalAiSettings.baseUrl[0])
-    prefs.putString(selectedUrlName, globalAiSettings.baseUrl);
-  if (!prefs.isKey(selectedModelName) && globalAiSettings.model[0])
-    prefs.putString(selectedModelName, globalAiSettings.model);
-  AiSettings loadedProfile = globalAiSettings;
-  if (loadProviderProfile(&loadedProfile, globalAiSettings.provider)) {
-    globalAiSettings = loadedProfile;
-  }
-
-  const bool factoryGemini =
-      sameText(globalAiSettings.provider, "gemini") &&
-      (sameText(globalAiSettings.model, "gemini-2.5-flash") ||
-       sameText(globalAiSettings.model, "gemini-3.5-flash") ||
-       sameText(globalAiSettings.model, "gemini-3.8-flash")) &&
-      strstr(globalAiSettings.baseUrl, "generativelanguage.googleapis.com") != nullptr;
-  if (factoryGemini && globalAiSettings.apiKey[0] == 0) {
-    fillQwen(&globalAiSettings);
-    prefs.putString("aiProv", globalAiSettings.provider);
-    prefs.putString("aiModel", globalAiSettings.model);
-    prefs.putString("aiUrl", globalAiSettings.baseUrl);
-  }
-  if (geminiKey(globalAiSettings.apiKey) && !isNexusLinkProvider(globalAiSettings.provider)) {
-    pinGemini(&globalAiSettings);
-    if (prov != globalAiSettings.provider) prefs.putString("aiProv", globalAiSettings.provider);
-    if (model != globalAiSettings.model) prefs.putString("aiModel", globalAiSettings.model);
-    if (url != globalAiSettings.baseUrl) prefs.putString("aiUrl", globalAiSettings.baseUrl);
-    globalAiSettings.listen = true;
-  }
-  // Boot: never stay locked on NexusLink when a cloud key is already saved.
-  preferCloudOverNexusLink(&globalAiSettings, true);
-  // Soft endpoint repair only (e.g. api.groq.com missing /openai/v1). Never rewrite
-  // the user's chosen model into NVS — runtime candidates handle 404s.
+  // One-time migration of legacy single-key mirrors into the Gemini/Groq slots.
   {
-    char urlBefore[96];
-    strlcpy(urlBefore, globalAiSettings.baseUrl, sizeof(urlBefore));
-    normalizeProviderEndpoint(&globalAiSettings);
-    if (strcasecmp(globalAiSettings.provider, "groq") == 0 &&
-        strcmp(urlBefore, globalAiSettings.baseUrl) != 0) {
-      prefs.putString("aiUrl", globalAiSettings.baseUrl);
-      prefs.putString("u_groq", globalAiSettings.baseUrl);
-      Serial.printf("[AI] Repaired Groq base URL → %s\n", globalAiSettings.baseUrl);
+    const String legacy[] = {prefs.isKey("aiKey") ? prefs.getString("aiKey", "") : String(),
+                             prefs.isKey("aiFbKey") ? prefs.getString("aiFbKey", "") : String()};
+    for (const String& k : legacy) {
+      if (k.length() < 8) continue;
+      if (looksLikeGeminiKey(k.c_str()) && !providerSlotKey("gemini", 0).length())
+        prefs.putString("k_gemini", k);
+      else if (k.startsWith("gsk_") && !providerSlotKey("groq", 0).length())
+        prefs.putString("k_groq", k);
     }
   }
+  gAiKeySlot = 0;
+  lockAi();
+  reconcilePrimaryLocked(true);
+  unlockAi();
+  (void)kQwenProvider;
 
   if (!prefs.isKey("vPreset")) {
     strlcpy(globalVoiceConfig.voiceName, "Voice 1", sizeof(globalVoiceConfig.voiceName));

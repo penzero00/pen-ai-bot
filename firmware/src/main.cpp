@@ -6143,6 +6143,39 @@ void onWsEvent(AsyncWebSocket * /*server*/, AsyncWebSocketClient * /*client*/,
         aiNoteProvider(doc["aiProvider"] | "", doc["aiBaseUrl"] | "", doc["aiModel"] | "");
       }
       if (doc["apiKey"].is<const char *>()) aiNoteKey(doc["apiKey"]);
+      // Gemini + Groq multi-key save + optional NexusLink:
+      // {aiKeys:{gemini:[..5], groq:[..5]}, aiModels:{...}, nexuslink:{baseUrl,model,apiKey}}
+      if (doc["aiKeys"].is<JsonObject>() || doc["nexuslink"].is<JsonObject>()) {
+        bool any = false;
+        if (doc["aiKeys"].is<JsonObject>()) {
+          JsonObject keysObj = doc["aiKeys"];
+          static const char *const kKeyProviders[] = {"gemini", "groq"};
+          for (const char *p : kKeyProviders) {
+            if (!keysObj[p].is<JsonArray>()) continue;
+            const char *keys[AI_KEY_SLOTS] = {};
+            size_t n = 0;
+            JsonArray arr = keysObj[p].as<JsonArray>();
+            for (JsonVariant v : arr) {
+              const char *k = v.as<const char *>();
+              if (k && strlen(k) >= 8 && n < AI_KEY_SLOTS) keys[n++] = k;
+            }
+            aiNoteProviderKeys(p, keys, n, doc["aiModels"][p] | "");
+            any = true;
+          }
+        }
+        if (doc["nexuslink"].is<JsonObject>()) {
+          JsonObject nx = doc["nexuslink"];
+          aiNoteNexusLink(nx["baseUrl"] | "", nx["model"] | "nexuslink", nx["apiKey"] | "");
+          any = true;
+        }
+        if (any && (doc["aiKeysApply"] | true)) {
+          aiApplyKeySave();
+          if (aiProviderIsSaved("nexuslink") && !aiProviderIsSaved("gemini") &&
+              !aiProviderIsSaved("groq")) {
+            aiRequestLinkCheck();
+          }
+        }
+      }
       if (doc["aiPrompt"].is<const char *>()) aiNotePrompt(doc["aiPrompt"]);
       if (!doc["listen"].isNull()) aiNoteListen((bool)(doc["listen"] | true));
       if (doc["say"].is<const char *>()) {
@@ -6452,24 +6485,37 @@ void TaskCore0Network(void *pvParameters) {
     JsonDocument doc;
     JsonObject configured = doc["configured"].to<JsonObject>();
     JsonObject profiles = doc["profiles"].to<JsonObject>();
-    const char *providers[] = {"gemini", "groq", "openai", "azurefoundry", "copilotrelay", "anthropic",
-                               "deepseek", "ollama", "freellmapi", "nexuslink", "custom"};
+    const char *providers[] = {"gemini", "groq", "nexuslink"};
     for (const char *provider : providers) {
       const bool saved = aiProviderIsSaved(provider);
       configured[provider] = saved;
-      if (saved) {
-        char baseUrl[96], model[48], apiKey[160];
-        aiCopyProviderConfig(provider, baseUrl, sizeof(baseUrl), model, sizeof(model));
-        aiCopyProviderKey(provider, apiKey, sizeof(apiKey));
-        JsonObject profile = profiles[provider].to<JsonObject>();
-        profile["baseUrl"] = baseUrl;
-        profile["model"] = model;
-        // Returned only on the robot LAN / SoftAP so the dashboard can restore
-        // the field when switching providers. Canonical store is NVS k_<provider>.
-        profile["apiKey"] = apiKey;
-        profile["hasKey"] = apiKey[0] != 0;
+      JsonObject profile = profiles[provider].to<JsonObject>();
+      char baseUrl[96], model[48];
+      aiCopyProviderConfig(provider, baseUrl, sizeof(baseUrl), model, sizeof(model));
+      profile["baseUrl"] = baseUrl;
+      profile["model"] = model;
+      if (strcmp(provider, "nexuslink") == 0) {
+        char nxKey[160];
+        aiCopyProviderKeySlot("nexuslink", 0, nxKey, sizeof(nxKey));
+        profile["apiKey"] = nxKey;
+        profile["hasKey"] = nxKey[0] != 0;
+      } else {
+        JsonArray keys = profile["keys"].to<JsonArray>();
+        uint8_t keyCount = 0;
+        for (uint8_t slot = 0; slot < AI_KEY_SLOTS; ++slot) {
+          char slotKey[160];
+          aiCopyProviderKeySlot(provider, slot, slotKey, sizeof(slotKey));
+          // Returned only on the robot LAN / SoftAP so the dashboard can restore
+          // the fields. Canonical store is NVS k_<provider>, k_<provider>1..4.
+          keys.add(slotKey);
+          if (slotKey[0]) ++keyCount;
+        }
+        profile["keyCount"] = keyCount;
+        profile["hasKey"] = keyCount > 0;
       }
     }
+    doc["keySlot"] = aiCurrentKeySlot();
+    doc["keySlots"] = AI_KEY_SLOTS;
     char primary[16];
     aiCopyPrimaryProvider(primary, sizeof(primary));
     doc["primary"] = primary;

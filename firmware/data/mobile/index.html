@@ -48,6 +48,71 @@
     .neon-cyan-glow {
       box-shadow: 0 0 25px -4px rgba(6, 182, 212, 0.35);
     }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    #aiKeysChevron {
+      width: 16px !important;
+      height: 16px !important;
+      min-width: 16px !important;
+      min-height: 16px !important;
+      flex: 0 0 16px !important;
+    }
+    .ai-prov-chevron {
+      width: 14px !important;
+      height: 14px !important;
+      min-width: 14px !important;
+      min-height: 14px !important;
+      flex: 0 0 14px !important;
+    }
+    .ai-prov-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 6px 8px 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.05);
+    }
+    .ai-prov-body.hidden {
+      display: none;
+    }
+    .ai-chat-log .ai-chat-row {
+      display: flex;
+      width: 100%;
+    }
+    .ai-chat-log .ai-chat-row.user { justify-content: flex-end; }
+    .ai-chat-log .ai-chat-row.bot { justify-content: flex-start; }
+    .ai-chat-log .ai-chat-row.sys { justify-content: center; }
+    .ai-chat-log .ai-chat-bubble {
+      max-width: 85%;
+      padding: 0.45rem 0.7rem;
+      border-radius: 0.85rem;
+      font-size: 12px;
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .ai-chat-log .ai-chat-row.user .ai-chat-bubble {
+      background: rgba(6, 182, 212, 0.18);
+      border: 1px solid rgba(6, 182, 212, 0.35);
+      color: #a5f3fc;
+      border-bottom-right-radius: 0.25rem;
+    }
+    .ai-chat-log .ai-chat-row.bot .ai-chat-bubble {
+      background: rgba(39, 39, 42, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #e4e4e7;
+      border-bottom-left-radius: 0.25rem;
+    }
+    .ai-chat-log .ai-chat-row.sys .ai-chat-bubble {
+      max-width: 95%;
+      background: transparent;
+      border: none;
+      color: #71717a;
+      font-size: 10px;
+      padding: 0.15rem 0.35rem;
+      text-align: center;
+    }
     #qrCodeContainer svg {
       width: 100% !important;
       height: 100% !important;
@@ -191,9 +256,7 @@
       min-height: calc(100dvh - 7.5rem);
     }
     #tab-eyes.face-tab-panel:not(.hidden) {
-      display: flex;
-      flex-direction: column;
-      min-height: calc(100dvh - 7.5rem);
+      display: block;
     }
     .face-touch-btn {
       touch-action: manipulation;
@@ -549,8 +612,8 @@
           </button>
           <div id="navMenuPanel" class="hidden glass rounded-xl border border-white/10 p-1.5 shadow-xl">
             <button type="button" data-tab="eyes" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Face</button>
-            <button type="button" data-tab="drive" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Control</button>
             <button type="button" data-tab="connect" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Connect</button>
+            <button type="button" data-tab="drive" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">Control</button>
             <button type="button" data-tab="ai" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">AI</button>
             <button type="button" data-tab="system" class="nav-menu-item w-full text-left px-3 py-2 rounded-lg text-xs mono font-bold text-zinc-300 hover:bg-white/5">System</button>
           </div>
@@ -647,9 +710,9 @@
         </div>
       </div>
 
-      <!-- Full-height Touch pad — fills Face-tab dead space (simulates brass head touch → HAPPY) -->
-      <button id="faceTouchBtn" type="button" class="face-touch-btn glass rounded-2xl w-full flex-1 min-h-[9rem] px-4 py-6 flex flex-col items-center justify-center gap-2 border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 active:scale-[0.99] transition" aria-label="Touch — happy reaction">
-        <span class="text-sm mono font-bold uppercase tracking-wide">Touch</span>
+      <!-- Touch pad (same card height rhythm as Procedural Eyes) -->
+      <button id="faceTouchBtn" type="button" class="face-touch-btn glass rounded-2xl w-full shrink-0 p-4 flex flex-col items-center justify-center gap-1 border border-emerald-500/25 bg-emerald-500/10 text-emerald-300 active:scale-[0.99] transition" aria-label="Touch — happy reaction">
+        <span class="text-xs mono font-bold uppercase tracking-wide">Touch</span>
         <span class="text-[10px] mono text-emerald-400/80">Brass head · Happy</span>
       </button>
 
@@ -736,116 +799,152 @@
     <!-- ===================================================================== -->
     <div id="tab-ai" class="tab-panel hidden space-y-3">
       
-      <!-- AI Provider / API configuration only -->
-      <div class="glass rounded-2xl p-4 space-y-3">
-        <div class="flex items-center justify-between">
-          <span class="text-xs mono uppercase text-zinc-300 font-semibold">AI Provider</span>
-          <span id="aiApiKeyBadge" class="text-[10px] mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-            NO KEY SET
-          </span>
-        </div>
+      <!-- AI Providers (Gemini & Groq active + optional NexusLink) -->
+      <div class="glass rounded-2xl p-3 space-y-2.5">
+        <div class="text-xs mono uppercase text-zinc-300 font-semibold">AI Providers</div>
 
-        <div>
-          <label class="text-[11px] mono text-zinc-400 block mb-1">AI Provider:</label>
-          <select id="aiProviderSelect" class="penbot-select w-full">
-            <option value="gemini">Google Gemini (Gemini 2.5 Flash - Free)</option>
-            <option value="groq">Groq LPU (flexible models)</option>
-            <option value="openai">OpenAI (GPT-4o / GPT-4o-mini)</option>
-            <option value="azurefoundry">Azure AI Foundry (model endpoint)</option>
-            <option value="copilotrelay">GitHub Copilot (SDK relay)</option>
-            <option value="anthropic">Anthropic Claude (Claude 3.5 Sonnet)</option>
-            <option value="deepseek">DeepSeek (DeepSeek-V3 / R1)</option>
-            <option value="ollama">Ollama / Local LLM (OpenAI-Compatible)</option>
-            <option value="freellmapi" selected>FreeLLMAPI (Qwen 3.5 Max - Free)</option>
-            <option value="nexuslink">NexusLink (Phone Local AI)</option>
-            <option value="custom">Custom Endpoint (OpenAI-Compatible)</option>
-          </select>
-        </div>
-
-        <div>
-          <label class="text-[11px] mono text-zinc-400 block mb-1">API Endpoint Base URL:</label>
-          <input id="aiBaseUrlInput" type="text" value="http://192.168.1.20:3001/v1"
-                 placeholder="https://api.openai.com/v1"
-                 class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-        </div>
-
-        <div>
-          <label id="aiModelLabel" class="text-[11px] mono text-zinc-400 block mb-1">Model Name:</label>
-          <input id="aiModelInput" type="text" value="qwen/qwen3.5-max:free"
-                 placeholder="e.g. gemini-2.5-flash, openai/gpt-oss-20b, gpt-4o-mini"
-                 class="w-full bg-zinc-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-        </div>
-
-        <div>
-          <div class="flex justify-between items-center mb-1">
-            <label id="aiCredentialLabel" class="text-[11px] mono text-zinc-400">API Key / relay token:</label>
-            <button id="toggleAiKeyVisibility" class="text-[10px] mono text-zinc-400 hover:text-zinc-200">Show Key</button>
-          </div>
-          <div class="flex gap-2">
-            <input id="aiApiKeyInput" type="password" placeholder="Paste API Key..."
-                   class="flex-1 bg-zinc-900 border border-white/10 rounded-xl px-3 py-1.5 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50" />
-            <button id="saveAiKeyBtn" class="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-xs mono font-semibold active:scale-95 transition">
-              Save
-            </button>
-          </div>
-        </div>
-
-        <div id="aiUsageDashboard" class="grid grid-cols-2 gap-2">
-          <div class="col-span-2 rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
-            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Active provider / model</div>
-            <div id="aiUsageActive" class="text-[11px] mono text-cyan-200 truncate">—</div>
-          </div>
-          <div class="rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
-            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Tokens in / out</div>
-            <div id="aiUsageTokens" class="text-[11px] mono text-zinc-200">— / —</div>
-          </div>
-          <div class="rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2">
-            <div class="text-[9px] mono uppercase tracking-wider text-zinc-500">Requests</div>
-            <div id="aiUsageRequests" class="text-[11px] mono text-zinc-200">0</div>
-          </div>
-          <div id="aiQuotaTelemetry" class="col-span-2 rounded-xl bg-zinc-950/60 border border-white/5 px-3 py-2 hidden">
-            <div class="flex items-center justify-between gap-2">
-              <span id="aiQuotaLabel" class="text-[9px] mono uppercase tracking-wider text-zinc-500">Provider quota</span>
-              <span id="aiQuotaPercent" class="text-[11px] mono text-zinc-200">—</span>
+        <!-- Collapsible API Keys & Models section -->
+        <div class="rounded-xl bg-zinc-950/50 border border-white/10 overflow-hidden">
+          <button id="aiKeysCollapseBtn" type="button" aria-expanded="false" aria-controls="aiKeysPanel"
+                  class="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-white/5 transition">
+            <div class="min-w-0 flex-1">
+              <div class="text-[11px] mono font-semibold text-zinc-200">API Keys &amp; Models</div>
+              <div id="aiKeysSummary" class="text-[10px] mono text-zinc-400 truncate">Tap to edit Gemini, Groq, NexusLink</div>
             </div>
-            <div class="h-1.5 mt-1.5 rounded-full bg-zinc-800 overflow-hidden" role="progressbar" aria-label="Provider quota used" aria-valuemin="0" aria-valuemax="100">
-              <div id="aiQuotaBar" class="h-full w-0 rounded-full bg-cyan-400 transition-all duration-500"></div>
+            <svg id="aiKeysChevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 class="text-zinc-400 shrink-0 transition-transform duration-200" aria-hidden="true"
+                 style="width:16px;height:16px;min-width:16px;min-height:16px;flex:0 0 16px">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+
+          <div id="aiKeysPanel" class="hidden p-2 border-t border-white/10 flex flex-col gap-1.5">
+            <!-- Google Gemini (Active) -->
+            <div class="rounded-lg border border-white/10 overflow-hidden bg-zinc-900/40">
+              <button id="geminiCollapseBtn" type="button" aria-expanded="false" aria-controls="geminiPanel"
+                      class="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-white/5 transition">
+                <div class="min-w-0 flex-1">
+                  <div class="text-[11px] mono font-semibold text-cyan-200">Gemini <span class="text-[9px] text-emerald-300 font-normal">Active</span></div>
+                  <div id="geminiSectionSummary" class="text-[10px] mono text-zinc-500 truncate">0/5 keys</div>
+                </div>
+                <svg id="geminiChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     class="ai-prov-chevron text-zinc-400 shrink-0 transition-transform duration-200" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              <div id="geminiPanel" class="ai-prov-body hidden">
+                <input id="geminiModelInput" type="text" value="gemini-flash-latest" placeholder="Model · gemini-flash-latest"
+                       class="w-full bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+                <div id="geminiKeysList" class="flex flex-col gap-1"></div>
+                <button id="addGeminiKeyBtn" type="button"
+                        class="text-[10px] mono text-left text-zinc-500 hover:text-cyan-300 py-0.5 active:opacity-80 transition">
+                  + Add key · 1/5
+                </button>
+                <div class="flex items-center gap-1.5">
+                  <button id="toggleGeminiKeyVisibility" type="button"
+                          class="px-2 py-1 rounded-md bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-white/10 text-[11px] mono active:scale-95 transition">
+                    Show
+                  </button>
+                  <button id="saveGeminiBtn" type="button"
+                          class="flex-1 px-2 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] mono font-semibold active:scale-95 transition">
+                    Save
+                  </button>
+                </div>
+              </div>
             </div>
-            <div class="flex justify-between gap-2 mt-1 text-[9px] mono text-zinc-400">
-              <span id="aiQuotaUsed">Used —</span>
-              <span id="aiQuotaRemaining">Remaining —</span>
+
+            <!-- Groq LPU (Active) -->
+            <div class="rounded-lg border border-white/10 overflow-hidden bg-zinc-900/40">
+              <button id="groqCollapseBtn" type="button" aria-expanded="false" aria-controls="groqPanel"
+                      class="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-white/5 transition">
+                <div class="min-w-0 flex-1">
+                  <div class="text-[11px] mono font-semibold text-cyan-200">Groq <span class="text-[9px] text-emerald-300 font-normal">Active</span></div>
+                  <div id="groqSectionSummary" class="text-[10px] mono text-zinc-500 truncate">0/5 keys</div>
+                </div>
+                <svg id="groqChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     class="ai-prov-chevron text-zinc-400 shrink-0 transition-transform duration-200" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              <div id="groqPanel" class="ai-prov-body hidden">
+                <input id="groqModelInput" type="text" value="openai/gpt-oss-20b" placeholder="Model · openai/gpt-oss-20b"
+                       class="w-full bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+                <div id="groqKeysList" class="flex flex-col gap-1"></div>
+                <button id="addGroqKeyBtn" type="button"
+                        class="text-[10px] mono text-left text-zinc-500 hover:text-cyan-300 py-0.5 active:opacity-80 transition">
+                  + Add key · 1/5
+                </button>
+                <div class="flex items-center gap-1.5">
+                  <button id="toggleGroqKeyVisibility" type="button"
+                          class="px-2 py-1 rounded-md bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-white/10 text-[11px] mono active:scale-95 transition">
+                    Show
+                  </button>
+                  <button id="saveGroqBtn" type="button"
+                          class="flex-1 px-2 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] mono font-semibold active:scale-95 transition">
+                    Save
+                  </button>
+                </div>
+              </div>
             </div>
-            <div id="aiQuotaReset" class="text-[9px] mono text-zinc-500 mt-1"></div>
+
+            <!-- NexusLink (Optional Phone Local AI) -->
+            <div class="rounded-lg border border-white/10 overflow-hidden bg-zinc-900/40">
+              <button id="nexusCollapseBtn" type="button" aria-expanded="false" aria-controls="nexusPanel"
+                      class="w-full flex items-center gap-2 px-2 py-1.5 text-left hover:bg-white/5 transition">
+                <div class="min-w-0 flex-1">
+                  <div class="text-[11px] mono font-semibold text-zinc-300">NexusLink <span class="text-[9px] text-zinc-500 font-normal">optional</span></div>
+                  <div id="nexusSectionSummary" class="text-[10px] mono text-zinc-500 truncate">Off</div>
+                </div>
+                <svg id="nexusChevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     class="ai-prov-chevron text-zinc-400 shrink-0 transition-transform duration-200" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+              <div id="nexusPanel" class="ai-prov-body hidden">
+                <input id="nexusBaseUrlInput" type="text" placeholder="http://PHONE-IP:8080/v1"
+                       class="w-full bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+                <div class="grid grid-cols-2 gap-1">
+                  <input id="nexusModelInput" type="text" value="nexuslink" placeholder="model"
+                         class="w-full bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+                  <input id="nexusApiKeyInput" type="password" placeholder="token (opt.)"
+                         class="penbot-key-input w-full bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50" />
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button id="toggleNexusKeyVisibility" type="button"
+                          class="px-2 py-1 rounded-md bg-zinc-950 hover:bg-zinc-800 text-zinc-300 border border-white/10 text-[11px] mono active:scale-95 transition">
+                    Show
+                  </button>
+                  <button id="saveNexusBtn" type="button"
+                          class="flex-1 px-2 py-1 rounded-md bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 text-[11px] mono font-semibold active:scale-95 transition">
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
-          <div id="aiQuotaUnavailable" class="col-span-2 text-[9px] mono uppercase tracking-wider text-zinc-500">Provider quota data unavailable</div>
         </div>
       </div>
 
-      <!-- Voice, commands, and speaker test (separate from provider) -->
-      <div class="glass rounded-2xl p-4 space-y-3">
-        <div class="text-xs mono uppercase text-zinc-300 font-semibold">AI Voice &amp; Commands</div>
-        <div id="aiLiveStatus" class="text-[11px] mono text-zinc-400">Waiting for the robot link. Type a command or test the speaker below.</div>
-        <div class="flex gap-2">
-          <textarea id="heardTextInput" rows="3" maxlength="100"
-                 placeholder="CHUWI what time / move forward / hello"
-                 class="flex-1 h-[4.5rem] min-w-0 resize-none bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50"></textarea>
+      <!-- Chat with Chuwi (typed + voice → text transcript) -->
+      <div class="glass rounded-2xl p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs mono uppercase text-zinc-300 font-semibold">Chat</span>
+          <span id="aiLiveStatus" class="text-[10px] mono text-zinc-500 truncate text-right">Waiting for robot link…</span>
+        </div>
+        <div id="aiChatLog" class="ai-chat-log h-56 overflow-y-auto flex flex-col gap-1.5 rounded-xl bg-zinc-950/60 border border-white/5 p-2"
+             role="log" aria-live="polite" aria-relevant="additions">
+          <div id="aiChatEmpty" class="text-[10px] mono text-zinc-500 text-center py-8 px-3">
+            Type a message or speak to Chuwi — replies show up here.
+          </div>
+        </div>
+        <div class="flex gap-1.5 items-end">
+          <textarea id="heardTextInput" rows="1" maxlength="100"
+                 placeholder="Message Chuwi…"
+                 class="flex-1 min-h-[2.25rem] max-h-24 min-w-0 resize-none bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50"></textarea>
           <button id="heardSendBtn" type="button"
-                  class="px-3.5 py-1.5 rounded-xl bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 text-xs mono font-semibold">
+                  class="shrink-0 px-3.5 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-500/40 text-xs mono font-semibold active:scale-95 transition">
             Send
           </button>
-        </div>
-        <div class="pt-3 border-t border-white/5 space-y-1.5">
-          <label class="text-[11px] mono text-zinc-400 block">AI voice test (speaker only)</label>
-          <div class="flex gap-2">
-            <textarea id="speakTestInput" rows="3" maxlength="160"
-                   placeholder="Type words for the robot to speak"
-                   class="flex-1 h-[4.5rem] min-w-0 resize-none bg-zinc-900 border border-white/10 rounded-xl px-3 py-2 text-xs mono text-zinc-100 outline-none focus:border-cyan-500/50"></textarea>
-            <button id="speakTestBtn" type="button"
-                    class="px-3.5 py-1.5 rounded-xl bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 text-xs mono font-semibold">
-              Speak
-            </button>
-          </div>
-          <div class="text-[10px] mono text-zinc-500">Speaks on the robot speaker — not an AI command.</div>
         </div>
       </div>
 
@@ -957,16 +1056,16 @@
       <span class="text-[10px] mono font-bold">Face</span>
     </button>
 
+    <button data-tab="connect" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"></path></svg>
+      <span class="text-[10px] mono font-bold">Connect</span>
+    </button>
+
     <button data-tab="drive" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 6H9a7 7 0 00-7 7v1a4 4 0 004 4h1a3 3 0 003-3 1 1 0 012 0 3 3 0 003 3h1a4 4 0 004-4v-1a7 7 0 00-7-7zM6 12h4m-2-2v4m7-2h.01m2-2h.01"></path>
       </svg>
       <span class="text-[10px] mono font-bold">Control</span>
-    </button>
-
-    <button data-tab="connect" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
-      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"></path></svg>
-      <span class="text-[10px] mono font-bold">Connect</span>
     </button>
 
     <button data-tab="ai" class="mobile-nav-btn flex-1 py-1.5 flex flex-col items-center gap-0.5 text-zinc-400 hover:text-zinc-200 transition">
@@ -2600,14 +2699,40 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       return (name + ' ' + raw).slice(0, 110);
     }
 
+    const aiChatLog = document.getElementById('aiChatLog');
+    const aiChatEmpty = document.getElementById('aiChatEmpty');
+    let lastChatHeard = '';
+    let lastChatReply = '';
+    let lastChatPhase = '';
+
+    function appendAiChat(role, text) {
+      const msg = (text || '').trim();
+      if (!msg || !aiChatLog) return;
+      const last = aiChatLog.querySelector('.ai-chat-row:last-child .ai-chat-bubble');
+      if (last && last.dataset.role === role && last.textContent === msg) return;
+      aiChatEmpty?.remove();
+      const row = document.createElement('div');
+      row.className = 'ai-chat-row ' + role;
+      const bubble = document.createElement('div');
+      bubble.className = 'ai-chat-bubble mono';
+      bubble.dataset.role = role;
+      bubble.textContent = msg;
+      row.appendChild(bubble);
+      aiChatLog.appendChild(row);
+      aiChatLog.scrollTop = aiChatLog.scrollHeight;
+    }
+
     function sendHeardToRobot(text) {
       const phrase = withWakeName(text);
       if (!phrase) return false;
       if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
+        appendAiChat('sys', 'Robot link needed — open this page from the robot.');
         logEvent('Robot link needed for Talk/Send', 'text-rose-300');
         return false;
       }
       ws.send(JSON.stringify({ heard: phrase }));
+      lastChatHeard = phrase;
+      appendAiChat('user', phrase);
       logEvent('Sent: ' + phrase, 'text-fuchsia-300 font-semibold');
       return true;
     }
@@ -2668,34 +2793,20 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     document.getElementById('heardSendBtn')?.addEventListener('click', () => {
       const input = document.getElementById('heardTextInput');
       if (!input) return;
-      if (sendHeardToRobot(input.value)) input.value = '';
+      if (sendHeardToRobot(input.value)) {
+        input.value = '';
+        input.style.height = '';
+      }
     });
     document.getElementById('heardTextInput')?.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter' || e.shiftKey) return;
       e.preventDefault();
       document.getElementById('heardSendBtn')?.click();
     });
-
-    function sendSpeakTestToRobot(text) {
-      const phrase = (text || '').trim();
-      if (!phrase) return false;
-      if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
-        logEvent('Robot link needed for Speak', 'text-rose-300');
-        return false;
-      }
-      ws.send(JSON.stringify({ say: phrase.slice(0, 160) }));
-      logEvent('Speak test: ' + phrase, 'text-cyan-300 font-semibold');
-      return true;
-    }
-    document.getElementById('speakTestBtn')?.addEventListener('click', () => {
-      const input = document.getElementById('speakTestInput');
-      if (!input) return;
-      if (sendSpeakTestToRobot(input.value)) input.value = '';
-    });
-    document.getElementById('speakTestInput')?.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' || e.shiftKey) return;
-      e.preventDefault();
-      document.getElementById('speakTestBtn')?.click();
+    document.getElementById('heardTextInput')?.addEventListener('input', (e) => {
+      const el = e.target;
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 96) + 'px';
     });
 
     // -------------------------------------------------------------------------
@@ -3104,15 +3215,31 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     });
 
     // -------------------------------------------------------------------------
-    // CLOUD AI BRAIN (Universal Flexible Providers & Personal Instructions)
+    // CLOUD AI BRAIN (Gemini + Groq 5-Key Rotation, NexusLink & Personal Instructions)
     // -------------------------------------------------------------------------
-    const aiProviderSelect = document.getElementById('aiProviderSelect');
-    const aiBaseUrlInput = document.getElementById('aiBaseUrlInput');
-    const aiModelInput = document.getElementById('aiModelInput');
-    const aiApiKeyInput = document.getElementById('aiApiKeyInput');
-    const saveAiKeyBtn = document.getElementById('saveAiKeyBtn');
-    const toggleAiKeyVisibility = document.getElementById('toggleAiKeyVisibility');
-    const aiApiKeyBadge = document.getElementById('aiApiKeyBadge');
+    const MAX_AI_KEYS = 5;
+    const aiKeysCollapseBtn = document.getElementById('aiKeysCollapseBtn');
+    const aiKeysPanel = document.getElementById('aiKeysPanel');
+    const aiKeysChevron = document.getElementById('aiKeysChevron');
+    const aiKeysSummary = document.getElementById('aiKeysSummary');
+
+    const geminiModelInput = document.getElementById('geminiModelInput');
+    const groqModelInput = document.getElementById('groqModelInput');
+    const geminiKeysList = document.getElementById('geminiKeysList');
+    const groqKeysList = document.getElementById('groqKeysList');
+    const addGeminiKeyBtn = document.getElementById('addGeminiKeyBtn');
+    const addGroqKeyBtn = document.getElementById('addGroqKeyBtn');
+
+    const nexusBaseUrlInput = document.getElementById('nexusBaseUrlInput');
+    const nexusModelInput = document.getElementById('nexusModelInput');
+    const nexusApiKeyInput = document.getElementById('nexusApiKeyInput');
+
+    const saveGeminiBtn = document.getElementById('saveGeminiBtn');
+    const saveGroqBtn = document.getElementById('saveGroqBtn');
+    const saveNexusBtn = document.getElementById('saveNexusBtn');
+    const toggleGeminiKeyVisibility = document.getElementById('toggleGeminiKeyVisibility');
+    const toggleGroqKeyVisibility = document.getElementById('toggleGroqKeyVisibility');
+    const toggleNexusKeyVisibility = document.getElementById('toggleNexusKeyVisibility');
     const personalInstructionInput = document.getElementById('personalInstructionInput');
     const savePersonalInstructionBtn = document.getElementById('savePersonalInstructionBtn');
     let personalInstructionLoaded = false;
@@ -3120,123 +3247,217 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       personalInstructionInput.value = localStorage.getItem('penbot_personal_instructions') || '';
     }
 
-    const providerDefaults = {
-      gemini: { url: 'https://generativelanguage.googleapis.com', model: 'gemini-flash-latest' },
-      groq: { url: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-20b' },
-      openai: { url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-      azurefoundry: { url: 'https://YOUR-RESOURCE.services.ai.azure.com', model: 'your-deployment-name' },
-      copilotrelay: { url: 'http://192.168.1.20:43117/v1', model: 'auto' },
-      anthropic: { url: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-20241022' },
-      deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-      ollama: { url: 'http://localhost:11434/v1', model: 'llama3.2' },
-      freellmapi: { url: 'http://192.168.1.20:3001/v1', model: 'qwen/qwen3.5-max:free' },
-      nexuslink: { url: '', model: 'nexuslink' },
-      custom: { url: 'https://api.openai.com/v1', model: 'custom-model' }
+    const defaultModels = {
+      gemini: 'gemini-flash-latest',
+      groq: 'openai/gpt-oss-20b',
+      nexuslink: 'nexuslink'
     };
-    let configuredAiProviders = {};
-    let aiProviderProfiles = {};
-    const aiProviderLabels = {};
-    aiProviderSelect?.querySelectorAll('option').forEach((option) => {
-      aiProviderLabels[option.value] = option.textContent.replace(/\s+· Saved$/, '');
-    });
 
-    function loadAiProviderConfig(provider) {
-      let profile = aiProviderProfiles[provider];
-      if (!profile) {
-        try { profile = JSON.parse(localStorage.getItem(`penbot_ai_profile_${provider}`) || 'null'); }
-        catch (_) { profile = null; }
-      }
-      const defaults = providerDefaults[provider] || { url: '', model: '' };
-      if (aiBaseUrlInput) aiBaseUrlInput.value = profile?.baseUrl || defaults.url;
-      if (aiModelInput) aiModelInput.value = profile?.model || defaults.model;
-      // Restore key from robot NVS profile (or in-memory after Save). Never clear on switch.
-      if (aiApiKeyInput) {
-        const savedKey = (profile && typeof profile.apiKey === 'string') ? profile.apiKey : '';
-        aiApiKeyInput.value = savedKey;
-      }
-      const modelLabel = document.getElementById('aiModelLabel');
-      const credentialLabel = document.getElementById('aiCredentialLabel');
-      if (modelLabel) modelLabel.textContent = provider === 'azurefoundry' ? 'Deployment / model:' : 'Model Name:';
-      if (credentialLabel) credentialLabel.textContent =
-        provider === 'azurefoundry' ? 'Azure AI Foundry API key:' :
-          provider === 'copilotrelay' ? 'Copilot relay shared bearer token:' : 'Provider API key:';
-      if (aiApiKeyInput) aiApiKeyInput.placeholder =
-        provider === 'copilotrelay'
-          ? 'Fine-grained PAT or relay token (32+ chars)'
-          : 'Paste provider key...';
+    // Clean up legacy localStorage keys (keys stay in robot NVS only).
+    Object.keys(localStorage)
+      .filter((key) =>
+        key === 'penbot_ai_key' || key.startsWith('penbot_ai_key_') ||
+        key === 'penbot_ai_provider' || key === 'penbot_ai_base_url' || key === 'penbot_ai_model' ||
+        (key.startsWith('penbot_ai_profile_') &&
+          !['penbot_ai_profile_gemini', 'penbot_ai_profile_groq', 'penbot_ai_profile_nexuslink'].includes(key))
+      )
+      .forEach((key) => localStorage.removeItem(key));
+
+    let aiKeyVisibility = { gemini: false, groq: false, nexuslink: false };
+    let aiKeysUserToggled = false;
+    let currentKeySlot = 0;
+    let lastActiveAiProvider = 'Gemini / Groq';
+    let providerKeysState = { gemini: [''], groq: [''] };
+    let configuredAiProviders = { gemini: false, groq: false, nexuslink: false };
+    let aiProviderProfiles = {
+      gemini: { model: defaultModels.gemini, keys: [], keyCount: 0 },
+      groq: { model: defaultModels.groq, keys: [], keyCount: 0 },
+      nexuslink: { baseUrl: '', model: defaultModels.nexuslink, apiKey: '', hasKey: false }
+    };
+
+    function restoreMeta() {
+      ['gemini', 'groq', 'nexuslink'].forEach((p) => {
+        try {
+          const meta = JSON.parse(localStorage.getItem(`penbot_ai_profile_${p}`) || 'null');
+          if (!meta) return;
+          if (meta.model) aiProviderProfiles[p].model = meta.model;
+          if (p === 'nexuslink' && meta.baseUrl) aiProviderProfiles[p].baseUrl = meta.baseUrl;
+        } catch (_) {}
+      });
+      if (geminiModelInput) geminiModelInput.value = aiProviderProfiles.gemini.model || defaultModels.gemini;
+      if (groqModelInput) groqModelInput.value = aiProviderProfiles.groq.model || defaultModels.groq;
+      if (nexusBaseUrlInput) nexusBaseUrlInput.value = aiProviderProfiles.nexuslink.baseUrl || '';
+      if (nexusModelInput) nexusModelInput.value = aiProviderProfiles.nexuslink.model || defaultModels.nexuslink;
     }
 
     function persistProviderProfileMeta(provider, profile) {
-      // Keep URL/model in localStorage for UX; keys stay on the robot NVS only.
       const meta = {
         baseUrl: profile?.baseUrl || '',
         model: profile?.model || '',
-        hasKey: !!(profile?.apiKey || profile?.hasKey)
+        hasKey: !!(profile?.hasKey || (Array.isArray(profile?.keys) && profile.keys.some(Boolean)) || profile?.apiKey)
       };
       localStorage.setItem(`penbot_ai_profile_${provider}`, JSON.stringify(meta));
     }
 
-    function renderAiProviderMarkers() {
-      aiProviderSelect?.querySelectorAll('option').forEach((option) => {
-        const label = aiProviderLabels[option.value] || option.value;
-        option.textContent = label + (configuredAiProviders[option.value] ? ' · Saved' : '');
+    function setAiKeysCollapsed(collapsed, userTriggered) {
+      if (userTriggered) aiKeysUserToggled = true;
+      aiKeysPanel?.classList.toggle('hidden', collapsed);
+      aiKeysCollapseBtn?.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      if (aiKeysChevron) {
+        aiKeysChevron.style.transform = collapsed ? '' : 'rotate(180deg)';
+      }
+    }
+
+    aiKeysCollapseBtn?.addEventListener('click', () => {
+      const isHidden = aiKeysPanel?.classList.contains('hidden');
+      setAiKeysCollapsed(!isHidden, true);
+    });
+
+    function bindProviderSectionCollapse(btnId, panelId, chevronId) {
+      const btn = document.getElementById(btnId);
+      const panel = document.getElementById(panelId);
+      const chevron = document.getElementById(chevronId);
+      if (!btn || !panel) return;
+      btn.addEventListener('click', () => {
+        const open = panel.classList.contains('hidden');
+        panel.classList.toggle('hidden', !open);
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (chevron) chevron.style.transform = open ? 'rotate(180deg)' : '';
+      });
+    }
+    bindProviderSectionCollapse('geminiCollapseBtn', 'geminiPanel', 'geminiChevron');
+    bindProviderSectionCollapse('groqCollapseBtn', 'groqPanel', 'groqChevron');
+    bindProviderSectionCollapse('nexusCollapseBtn', 'nexusPanel', 'nexusChevron');
+
+    function readProviderKeysFromDom(provider) {
+      const list = provider === 'gemini' ? geminiKeysList : groqKeysList;
+      if (!list) return [''];
+      const vals = Array.from(list.querySelectorAll('input[data-key-input]')).map((el) => el.value);
+      return vals.length ? vals.slice(0, MAX_AI_KEYS) : [''];
+    }
+
+    function syncKeyVisibility(provider) {
+      const providers = provider ? [provider] : ['gemini', 'groq', 'nexuslink'];
+      providers.forEach((p) => {
+        const visible = !!aiKeyVisibility[p];
+        const type = visible ? 'text' : 'password';
+        if (p === 'gemini' || p === 'groq') {
+          const list = p === 'gemini' ? geminiKeysList : groqKeysList;
+          list?.querySelectorAll('input[data-key-input]').forEach((inp) => { inp.type = type; });
+        } else if (nexusApiKeyInput) {
+          nexusApiKeyInput.type = type;
+        }
+        const btn = p === 'gemini' ? toggleGeminiKeyVisibility
+          : p === 'groq' ? toggleGroqKeyVisibility
+          : toggleNexusKeyVisibility;
+        if (btn) btn.textContent = visible ? 'Hide' : 'Show';
       });
     }
 
-    function syncNexusHint() {
-      const hint = document.getElementById('nexuslinkHint');
-      const on = !!(aiProviderSelect && aiProviderSelect.value === 'nexuslink');
-      if (hint) hint.classList.toggle('hidden', !on);
-      if (aiBaseUrlInput) {
-        aiBaseUrlInput.placeholder = on ? 'http://PHONE-IP:8080/v1' : 'https://api.openai.com/v1';
+    function renderProviderKeyRows(provider) {
+      const list = provider === 'gemini' ? geminiKeysList : groqKeysList;
+      const addBtn = provider === 'gemini' ? addGeminiKeyBtn : addGroqKeyBtn;
+      if (!list) return;
+
+      let rows = providerKeysState[provider];
+      if (!Array.isArray(rows) || !rows.length) rows = [''];
+      rows = rows.slice(0, MAX_AI_KEYS);
+      providerKeysState[provider] = rows;
+
+      list.innerHTML = '';
+      rows.forEach((val, idx) => {
+        const row = document.createElement('div');
+        row.className = 'flex items-center gap-1';
+
+        const idxEl = document.createElement('span');
+        idxEl.className = 'w-5 text-center text-[10px] mono text-zinc-500 shrink-0';
+        idxEl.textContent = String(idx + 1);
+        idxEl.title = `Key ${idx + 1}`;
+        row.appendChild(idxEl);
+
+        const input = document.createElement('input');
+        input.type = aiKeyVisibility[provider] ? 'text' : 'password';
+        input.value = val || '';
+        input.dataset.keyInput = provider;
+        input.placeholder = provider === 'gemini' ? `Key ${idx + 1} · AIza…` : `Key ${idx + 1} · gsk_…`;
+        input.className =
+          'penbot-key-input flex-1 min-w-0 bg-zinc-950 border border-white/10 rounded-md px-2 py-1 text-[11px] mono text-zinc-100 outline-none focus:border-cyan-500/50';
+        input.addEventListener('input', () => {
+          providerKeysState[provider][idx] = input.value;
+          refreshAiSaveState(provider);
+        });
+        row.appendChild(input);
+
+        if (idx > 0) {
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.title = 'Remove key';
+          rm.setAttribute('aria-label', `Remove key ${idx + 1}`);
+          rm.textContent = '×';
+          rm.className =
+            'w-7 h-7 shrink-0 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 text-sm leading-none active:scale-95 transition';
+          rm.addEventListener('click', () => {
+            const cur = readProviderKeysFromDom(provider);
+            cur.splice(idx, 1);
+            providerKeysState[provider] = cur.length ? cur : [''];
+            renderProviderKeyRows(provider);
+            refreshAiSaveState(provider);
+          });
+          row.appendChild(rm);
+        }
+        list.appendChild(row);
+      });
+
+      if (addBtn) {
+        const atMax = rows.length >= MAX_AI_KEYS;
+        addBtn.textContent = atMax ? 'Key limit reached' : `+ Add key · ${rows.length}/${MAX_AI_KEYS}`;
+        addBtn.disabled = atMax;
+        addBtn.classList.toggle('opacity-40', atMax);
+        addBtn.classList.toggle('pointer-events-none', atMax);
       }
+      syncKeyVisibility(provider);
     }
 
-    aiProviderSelect?.addEventListener('change', (e) => {
-      const p = e.target.value;
-      loadAiProviderConfig(p);
-      if (p === 'nexuslink' && aiModelInput) aiModelInput.value = aiProviderProfiles[p]?.model || 'nexuslink';
-      syncNexusHint();
-      updateAiKeyBadge();
-      refreshAiSaveState();
-      if (configuredAiProviders[p] && state.wsConnected && ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({
-          aiProvider: p,
-          aiBaseUrl: aiBaseUrlInput?.value.trim() || '',
-          aiModel: aiModelInput?.value.trim() || ''
-        }));
-        localStorage.setItem('penbot_ai_provider', p);
-      }
+    addGeminiKeyBtn?.addEventListener('click', () => {
+      const cur = readProviderKeysFromDom('gemini');
+      if (cur.length >= MAX_AI_KEYS) return;
+      cur.push('');
+      providerKeysState.gemini = cur;
+      renderProviderKeyRows('gemini');
+      geminiKeysList?.querySelectorAll('input[data-key-input]')?.[cur.length - 1]?.focus();
+      refreshAiSaveState('gemini');
     });
 
-    function updateAiKeyBadge() {
-      const p = aiProviderSelect.value;
-      if (configuredAiProviders[p]) {
-        aiApiKeyBadge.textContent = 'CONFIGURED';
-        aiApiKeyBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-semibold';
-      } else {
-        aiApiKeyBadge.textContent = 'NOT CONFIGURED';
-        aiApiKeyBadge.className = 'text-[10px] mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30';
+    addGroqKeyBtn?.addEventListener('click', () => {
+      const cur = readProviderKeysFromDom('groq');
+      if (cur.length >= MAX_AI_KEYS) return;
+      cur.push('');
+      providerKeysState.groq = cur;
+      renderProviderKeyRows('groq');
+      groqKeysList?.querySelectorAll('input[data-key-input]')?.[cur.length - 1]?.focus();
+      refreshAiSaveState('groq');
+    });
+
+    function updateProviderStatusUi() {
+      const gemCount = Number(aiProviderProfiles.gemini?.keyCount || 0);
+      const groqCount = Number(aiProviderProfiles.groq?.keyCount || 0);
+      const nxSaved = !!configuredAiProviders.nexuslink;
+
+      if (aiKeysSummary) {
+        aiKeysSummary.textContent = `Gemini ${gemCount}/5 · Groq ${groqCount}/5 · Nexus ${nxSaved ? 'On' : 'Off'}`;
       }
+      const geminiSectionSummary = document.getElementById('geminiSectionSummary');
+      const groqSectionSummary = document.getElementById('groqSectionSummary');
+      const nexusSectionSummary = document.getElementById('nexusSectionSummary');
+      if (geminiSectionSummary) geminiSectionSummary.textContent = `${gemCount}/5 keys`;
+      if (groqSectionSummary) groqSectionSummary.textContent = `${groqCount}/5 keys`;
+      if (nexusSectionSummary) nexusSectionSummary.textContent = nxSaved ? 'Saved' : 'Off';
     }
 
-    // Load persisted AI settings
-    let savedProvider = localStorage.getItem('penbot_ai_provider') || 'freellmapi';
-    let savedUrl = localStorage.getItem('penbot_ai_base_url') || providerDefaults[savedProvider]?.url || '';
-    let savedModel = localStorage.getItem('penbot_ai_model') || providerDefaults[savedProvider]?.model || '';
-    if (savedModel === 'gemini-2.5-flash' || savedModel === 'gemini-2.5-pro' || savedModel === 'gemini-2.0-flash' || savedModel === 'gemini-3.5-flash' || savedModel === 'gemini-3.8-flash') {
-      savedModel = 'gemini-flash-latest';
-      localStorage.setItem('penbot_ai_model', savedModel);
-    }
-    if (aiProviderSelect) aiProviderSelect.value = savedProvider;
-    if (aiBaseUrlInput) aiBaseUrlInput.value = savedUrl;
-    if (aiModelInput) aiModelInput.value = savedModel;
-    // Keys come from robot NVS via /api/ai/providers — do not wipe the field here.
-    Object.keys(localStorage).filter((key) => key === 'penbot_ai_key' || key.startsWith('penbot_ai_key_'))
-      .forEach((key) => localStorage.removeItem(key));
-    loadAiProviderConfig(savedProvider);
-    syncNexusHint();
-    updateAiKeyBadge();
+    restoreMeta();
+    renderProviderKeyRows('gemini');
+    renderProviderKeyRows('groq');
+    updateProviderStatusUi();
 
     let aiProviderStatusLoaded = false;
     async function refreshAiProviderStatus() {
@@ -3247,73 +3468,55 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         if (!response.ok) return;
         const data = await response.json();
         configuredAiProviders = data.configured || {};
+        if (Number.isFinite(Number(data.keySlot))) {
+          currentKeySlot = Math.max(0, Math.min(MAX_AI_KEYS - 1, Number(data.keySlot)));
+        }
+
         const nextProfiles = data.profiles || {};
-        // Merge so an in-progress typed key is not wiped by a poll without apiKey.
-        Object.entries(nextProfiles).forEach(([provider, profile]) => {
+        ['gemini', 'groq', 'nexuslink'].forEach((provider) => {
+          const profile = nextProfiles[provider];
+          if (!profile) return;
           const prev = aiProviderProfiles[provider] || {};
-          aiProviderProfiles[provider] = {
-            ...prev,
-            ...profile,
-            apiKey: (profile && profile.apiKey) || prev.apiKey || ''
-          };
+          aiProviderProfiles[provider] = { ...prev, ...profile };
           persistProviderProfileMeta(provider, aiProviderProfiles[provider]);
         });
-        renderAiProviderMarkers();
-        if (!aiProviderStatusLoaded && data.primary && aiProviderSelect) {
-          aiProviderSelect.value = data.primary;
-          localStorage.setItem('penbot_ai_provider', data.primary);
-          loadAiProviderConfig(data.primary);
+
+        const editing = !!(aiKeysPanel && aiKeysPanel.contains(document.activeElement)) ||
+          document.activeElement === personalInstructionInput;
+        if (!editing) {
+          const gemKeys = (aiProviderProfiles.gemini?.keys || []).filter((k) => typeof k === 'string' && k.length > 0);
+          const groqKeys = (aiProviderProfiles.groq?.keys || []).filter((k) => typeof k === 'string' && k.length > 0);
+          providerKeysState.gemini = gemKeys.length ? gemKeys.slice(0, MAX_AI_KEYS) : [''];
+          providerKeysState.groq = groqKeys.length ? groqKeys.slice(0, MAX_AI_KEYS) : [''];
+          renderProviderKeyRows('gemini');
+          renderProviderKeyRows('groq');
+
+          if (geminiModelInput) geminiModelInput.value = aiProviderProfiles.gemini?.model || defaultModels.gemini;
+          if (groqModelInput) groqModelInput.value = aiProviderProfiles.groq?.model || defaultModels.groq;
+          if (nexusBaseUrlInput) nexusBaseUrlInput.value = aiProviderProfiles.nexuslink?.baseUrl || '';
+          if (nexusModelInput) nexusModelInput.value = aiProviderProfiles.nexuslink?.model || defaultModels.nexuslink;
+          if (nexusApiKeyInput) nexusApiKeyInput.value = aiProviderProfiles.nexuslink?.apiKey || '';
+        }
+
+        const totalKeys = Number(aiProviderProfiles.gemini?.keyCount || 0) +
+          Number(aiProviderProfiles.groq?.keyCount || 0) +
+          (configuredAiProviders.nexuslink ? 1 : 0);
+        if (!aiProviderStatusLoaded) {
           aiProviderStatusLoaded = true;
-          syncNexusHint();
-        } else if (aiProviderSelect) {
-          const editing = [aiApiKeyInput, aiBaseUrlInput, aiModelInput]
-            .includes(document.activeElement);
-          if (!editing) loadAiProviderConfig(aiProviderSelect.value);
+          if (!aiKeysUserToggled) setAiKeysCollapsed(totalKeys > 0, false);
+          ['gemini', 'groq', 'nexuslink'].forEach((p) => {
+            if (!aiSavedSnapshots[p]) aiSavedSnapshots[p] = providerSnapshot(p);
+          });
+        } else if (!editing) {
+          renderProviderKeyRows('gemini');
+          renderProviderKeyRows('groq');
         }
-        updateAiKeyBadge();
+
+        updateProviderStatusUi();
         refreshAiSaveState();
+
         const usage = data.usage || {};
-        const activeEl = document.getElementById('aiUsageActive');
-        const tokenEl = document.getElementById('aiUsageTokens');
-        const requestEl = document.getElementById('aiUsageRequests');
-        const quotaPanel = document.getElementById('aiQuotaTelemetry');
-        const quotaUnavailable = document.getElementById('aiQuotaUnavailable');
-        const quotaBar = document.getElementById('aiQuotaBar');
-        const quotaLabel = document.getElementById('aiQuotaLabel');
-        const quotaPercent = document.getElementById('aiQuotaPercent');
-        const quotaUsed = document.getElementById('aiQuotaUsed');
-        const quotaRemaining = document.getElementById('aiQuotaRemaining');
-        const quotaReset = document.getElementById('aiQuotaReset');
-        if (activeEl) activeEl.textContent =
-          `${usage.activeProvider || data.primary || '—'} / ${usage.activeModel || '—'}`;
-        if (tokenEl) tokenEl.textContent = usage.tokenUsageAvailable
-          ? `${Number(usage.inputTokensSinceBoot || 0).toLocaleString()} / ${Number(usage.outputTokensSinceBoot || 0).toLocaleString()}`
-          : 'Not reported';
-        if (requestEl) requestEl.textContent = Number(usage.requestsSinceBoot || 0).toLocaleString();
-        const quotaReady = usage.limitAvailable && Number.isFinite(usage.limit) &&
-          usage.limit > 0 && Number.isFinite(usage.remaining);
-        quotaPanel?.classList.toggle('hidden', !quotaReady);
-        quotaUnavailable?.classList.toggle('hidden', quotaReady);
-        if (quotaReady) {
-          const limit = Number(usage.limit);
-          const remaining = Math.min(limit, Math.max(0, Number(usage.remaining)));
-          const used = limit - remaining;
-          const percent = Math.min(100, Math.max(0, Number(usage.limitUsedPercent)));
-          if (quotaLabel) quotaLabel.textContent = `${usage.limitUnit || 'Quota'} usage`;
-          if (quotaPercent) quotaPercent.textContent = `${percent.toFixed(1)}%`;
-          if (quotaUsed) quotaUsed.textContent = `Used ${used.toLocaleString()} / ${limit.toLocaleString()}`;
-          if (quotaRemaining) quotaRemaining.textContent = `Left ${remaining.toLocaleString()}`;
-          if (quotaBar) {
-            quotaBar.style.width = `${percent}%`;
-            quotaBar.parentElement?.setAttribute('aria-valuenow', percent.toFixed(1));
-            quotaBar.classList.remove('bg-cyan-400', 'bg-amber-400', 'bg-rose-400');
-            quotaBar.classList.add(percent >= 90 ? 'bg-rose-400' : percent >= 70 ? 'bg-amber-400' : 'bg-cyan-400');
-          }
-          if (quotaReset) {
-            const resetMs = usage.resetDate ? Date.parse(usage.resetDate) : NaN;
-            quotaReset.textContent = Number.isFinite(resetMs) ? `Reset ${new Date(resetMs).toLocaleString()}` : '';
-          }
-        }
+        lastActiveAiProvider = usage.activeProvider || data.primary || 'Gemini / Groq';
         const promptInput = document.getElementById('personalInstructionInput');
         if (!personalInstructionLoaded && promptInput && typeof data.personalInstruction === 'string') {
           if (!localStorage.getItem('penbot_personal_instructions')) promptInput.value = data.personalInstruction;
@@ -3325,13 +3528,24 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     refreshAiProviderStatus();
     setInterval(refreshAiProviderStatus, 10000);
 
-    function pushAiConfig() {
+    function collectAiFormData() {
+      const geminiKeys = readProviderKeysFromDom('gemini').map((k) => k.trim()).filter(Boolean);
+      const groqKeys = readProviderKeysFromDom('groq').map((k) => k.trim()).filter(Boolean);
+      const geminiModel = (geminiModelInput?.value || '').trim() || defaultModels.gemini;
+      const groqModel = (groqModelInput?.value || '').trim() || defaultModels.groq;
+      const nexusBaseUrl = (nexusBaseUrlInput?.value || '').trim();
+      const nexusModel = (nexusModelInput?.value || '').trim() || defaultModels.nexuslink;
+      const nexusApiKey = (nexusApiKeyInput?.value || '').trim();
+      return { geminiKeys, groqKeys, geminiModel, groqModel, nexusBaseUrl, nexusModel, nexusApiKey };
+    }
+
+    function pushAiConfig(form) {
       if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) return false;
+      const f = form || collectAiFormData();
       ws.send(JSON.stringify({
-        aiProvider: aiProviderSelect ? aiProviderSelect.value : 'gemini',
-        aiBaseUrl: aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '',
-        aiModel: aiModelInput ? aiModelInput.value.trim() : '',
-        apiKey: aiApiKeyInput ? aiApiKeyInput.value.trim() : '',
+        aiKeys: { gemini: f.geminiKeys, groq: f.groqKeys },
+        aiModels: { gemini: f.geminiModel, groq: f.groqModel },
+        nexuslink: { baseUrl: f.nexusBaseUrl, model: f.nexusModel, apiKey: f.nexusApiKey },
         aiPrompt: personalInstructionInput ? personalInstructionInput.value.trim() : '',
         listen: true
       }));
@@ -3345,23 +3559,38 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const el = document.getElementById('aiLiveStatus');
       if (!el || !data) return;
       const phase = data.voicePhase || '';
-      const heard = data.heard || '';
-      const reply = data.reply || '';
+      const heard = (data.heard || '').trim();
+      const reply = (data.reply || '').trim();
       const name = state.botName || 'CHUWI';
-      let line = data.aiReady ? 'Key is on the robot. ' : 'No key on the robot yet. ';
-      if (data.wifiConnected === false) line += 'Robot has no home Wi-Fi, so Gemini cannot answer. ';
-      else if (data.aiConvo) line += 'Chatting with ' + name + '. ';
-      else line += 'Say "' + name + '" to start. ';
-      if (phase === 'record') line += 'Hearing you. ';
-      else if (phase === 'think') line += (aiProviderSelect && aiProviderSelect.value === 'nexuslink') ? 'Asking the phone. ' : `Asking ${aiProviderSelect?.value || 'AI provider'}. `;
-      else if (phase === 'speak') line += 'Speaking. ';
-      if (heard) line += 'Heard: ' + heard + '. ';
-      if (reply) line += 'Said: ' + reply + '.';
+
+      if (heard && heard !== lastChatHeard) {
+        lastChatHeard = heard;
+        appendAiChat('user', heard);
+      }
+      if (reply && reply !== lastChatReply) {
+        lastChatReply = reply;
+        appendAiChat('bot', reply);
+      }
+      if (phase && phase !== lastChatPhase) {
+        lastChatPhase = phase;
+        if (phase === 'record') appendAiChat('sys', 'Listening…');
+        else if (phase === 'think') {
+          appendAiChat('sys', lastActiveAiProvider === 'nexuslink' ? 'Thinking (phone)…' : 'Thinking…');
+        }
+      }
+
+      let line = data.aiReady ? 'Ready' : 'No key yet';
+      if (data.wifiConnected === false) line = 'No home Wi-Fi';
+      else if (data.aiConvo) line = 'Chatting with ' + name;
+      else if (phase === 'record') line = 'Listening…';
+      else if (phase === 'think') line = 'Thinking…';
+      else if (phase === 'speak') line = 'Speaking…';
+      else if (!data.aiConvo) line = 'Say "' + name + '"';
       el.textContent = line;
     }
 
     const aiSaveLabel = 'Save';
-    let aiSavedSnapshot = '';
+    let aiSavedSnapshots = { gemini: '', groq: '', nexuslink: '' };
 
     function showToast(message, ok) {
       let el = document.getElementById('penbotToast');
@@ -3378,50 +3607,134 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       el._hide = setTimeout(() => el.classList.remove('show'), 2400);
     }
 
-    function aiSettingsSnapshot() {
-      return [
-        aiProviderSelect ? aiProviderSelect.value : '',
-        aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '',
-        aiModelInput ? aiModelInput.value.trim() : '',
-        aiApiKeyInput ? aiApiKeyInput.value.trim() : '',
-        personalInstructionInput ? personalInstructionInput.value.trim() : ''
-      ].join('|');
+    function providerSnapshot(provider) {
+      const f = collectAiFormData();
+      if (provider === 'gemini') return [f.geminiModel, f.geminiKeys.join(',')].join('|');
+      if (provider === 'groq') return [f.groqModel, f.groqKeys.join(',')].join('|');
+      return [f.nexusBaseUrl, f.nexusModel, f.nexusApiKey].join('|');
     }
 
-    function setAiSaveStable(stable) {
-      if (!saveAiKeyBtn) return;
-      saveAiKeyBtn.disabled = stable;
-      saveAiKeyBtn.textContent = stable ? 'Saved' : aiSaveLabel;
-      saveAiKeyBtn.classList.toggle('ai-save-stable', stable);
+    function saveBtnFor(provider) {
+      return provider === 'gemini' ? saveGeminiBtn
+        : provider === 'groq' ? saveGroqBtn
+        : saveNexusBtn;
     }
 
-    function refreshAiSaveState() {
-      setAiSaveStable(!!aiSavedSnapshot && aiSettingsSnapshot() === aiSavedSnapshot);
+    function setAiSaveStable(provider, stable) {
+      const btn = saveBtnFor(provider);
+      if (!btn) return;
+      btn.disabled = stable;
+      btn.textContent = stable ? 'Saved' : aiSaveLabel;
+      btn.classList.toggle('ai-save-stable', stable);
     }
 
-    function applyProviderLink(provider) {
-      const d = providerDefaults[provider];
-      if (!d) return;
-      if (provider === 'nexuslink' && aiModelInput) aiModelInput.value = 'nexuslink';
-      if (aiBaseUrlInput && !aiBaseUrlInput.value.trim()) aiBaseUrlInput.value = d.url;
-      if (aiModelInput && !aiModelInput.value.trim()) aiModelInput.value = d.model;
+    function refreshAiSaveState(provider) {
+      const targets = provider ? [provider] : ['gemini', 'groq', 'nexuslink'];
+      targets.forEach((p) => {
+        setAiSaveStable(p, !!aiSavedSnapshots[p] && providerSnapshot(p) === aiSavedSnapshots[p]);
+      });
     }
 
-    function aiInputReady() {
-      const provider = aiProviderSelect ? aiProviderSelect.value : '';
-      const url = aiBaseUrlInput ? aiBaseUrlInput.value.trim() : '';
-      const model = aiModelInput ? aiModelInput.value.trim() : '';
-      const key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
-      if (!provider || !url || !model) return false;
-      if (!/^https?:\/\//i.test(url)) return false;
-      if (provider === 'copilotrelay' && key.length < 32) return false;
-      if (provider !== 'ollama' && key.length < 8) return false;
-      return true;
+    function validateProvider(provider, f) {
+      if (provider === 'gemini') {
+        if (!f.geminiKeys.length) return 'Add at least one Gemini API key';
+        for (const k of f.geminiKeys) {
+          if (k.length < 8) return 'Each Gemini API key must be at least 8 characters';
+        }
+        return '';
+      }
+      if (provider === 'groq') {
+        if (!f.groqKeys.length) return 'Add at least one Groq API key';
+        for (const k of f.groqKeys) {
+          if (k.length < 8) return 'Each Groq API key must be at least 8 characters';
+        }
+        return '';
+      }
+      if (!/^https?:\/\//i.test(f.nexusBaseUrl)) return 'Add a valid NexusLink http(s):// URL';
+      if (f.nexusApiKey && f.nexusApiKey.length < 8) return 'NexusLink token must be at least 8 characters';
+      return '';
     }
 
-    [aiBaseUrlInput, aiModelInput, aiApiKeyInput, personalInstructionInput].forEach((el) => {
-      el?.addEventListener('input', refreshAiSaveState);
-    });
+    function mergeFormForProviderSave(provider, f) {
+      const gemKeys = provider === 'gemini'
+        ? f.geminiKeys
+        : (aiProviderProfiles.gemini?.keys || []).filter((k) => typeof k === 'string' && k.length);
+      const groqKeys = provider === 'groq'
+        ? f.groqKeys
+        : (aiProviderProfiles.groq?.keys || []).filter((k) => typeof k === 'string' && k.length);
+      const geminiModel = provider === 'gemini'
+        ? f.geminiModel
+        : (aiProviderProfiles.gemini?.model || defaultModels.gemini);
+      const groqModel = provider === 'groq'
+        ? f.groqModel
+        : (aiProviderProfiles.groq?.model || defaultModels.groq);
+      const nexusBaseUrl = provider === 'nexuslink'
+        ? f.nexusBaseUrl
+        : (aiProviderProfiles.nexuslink?.baseUrl || '');
+      const nexusModel = provider === 'nexuslink'
+        ? f.nexusModel
+        : (aiProviderProfiles.nexuslink?.model || defaultModels.nexuslink);
+      const nexusApiKey = provider === 'nexuslink'
+        ? f.nexusApiKey
+        : (aiProviderProfiles.nexuslink?.apiKey || '');
+      return { geminiKeys: gemKeys, groqKeys, geminiModel, groqModel, nexusBaseUrl, nexusModel, nexusApiKey };
+    }
+
+    function saveProvider(provider) {
+      const liveForm = collectAiFormData();
+      const errMsg = validateProvider(provider, liveForm);
+      if (errMsg) {
+        showToast(errMsg, false);
+        refreshAiSaveState(provider);
+        return;
+      }
+      const f = mergeFormForProviderSave(provider, liveForm);
+      if (provider === 'gemini' && geminiModelInput) geminiModelInput.value = f.geminiModel;
+      if (provider === 'groq' && groqModelInput) groqModelInput.value = f.groqModel;
+      if (provider === 'nexuslink' && nexusModelInput) nexusModelInput.value = f.nexusModel;
+
+      if (provider === 'gemini') {
+        aiProviderProfiles.gemini = { model: f.geminiModel, keys: f.geminiKeys, keyCount: f.geminiKeys.length, hasKey: f.geminiKeys.length > 0 };
+        configuredAiProviders.gemini = f.geminiKeys.length > 0;
+        persistProviderProfileMeta('gemini', aiProviderProfiles.gemini);
+        providerKeysState.gemini = f.geminiKeys.length ? f.geminiKeys : [''];
+        renderProviderKeyRows('gemini');
+      } else if (provider === 'groq') {
+        aiProviderProfiles.groq = { model: f.groqModel, keys: f.groqKeys, keyCount: f.groqKeys.length, hasKey: f.groqKeys.length > 0 };
+        configuredAiProviders.groq = f.groqKeys.length > 0;
+        persistProviderProfileMeta('groq', aiProviderProfiles.groq);
+        providerKeysState.groq = f.groqKeys.length ? f.groqKeys : [''];
+        renderProviderKeyRows('groq');
+      } else {
+        aiProviderProfiles.nexuslink = { baseUrl: f.nexusBaseUrl, model: f.nexusModel, apiKey: f.nexusApiKey, hasKey: f.nexusApiKey.length >= 8 };
+        configuredAiProviders.nexuslink = f.nexusApiKey.length >= 8 || !!f.nexusBaseUrl;
+        persistProviderProfileMeta('nexuslink', aiProviderProfiles.nexuslink);
+      }
+
+      const sent = pushAiConfig(f);
+      if (!sent) {
+        showToast('Open this page from the robot, then tap Save again', false);
+        const live = document.getElementById('aiLiveStatus');
+        if (live) live.textContent = 'This phone is not linked. Open the page from the robot, then tap Save again.';
+        refreshAiSaveState(provider);
+        return;
+      }
+      updateProviderStatusUi();
+      aiSavedSnapshots[provider] = providerSnapshot(provider);
+      setAiSaveStable(provider, true);
+      const label = provider === 'gemini' ? 'Gemini' : provider === 'groq' ? 'Groq' : 'NexusLink';
+      const live = document.getElementById('aiLiveStatus');
+      if (live) live.textContent = `${label} saved on the robot.`;
+      showToast(`${label} saved`);
+      logEvent(`${label} settings sent to the robot`, 'text-emerald-400 font-semibold');
+      setTimeout(refreshAiProviderStatus, 500);
+      refreshAiSaveState(provider);
+    }
+
+    geminiModelInput?.addEventListener('input', () => refreshAiSaveState('gemini'));
+    groqModelInput?.addEventListener('input', () => refreshAiSaveState('groq'));
+    [nexusBaseUrlInput, nexusModelInput, nexusApiKeyInput]
+      .forEach((el) => el?.addEventListener('input', () => refreshAiSaveState('nexuslink')));
 
     savePersonalInstructionBtn?.addEventListener('click', () => {
       if (!(state.wsConnected && ws && ws.readyState === WebSocket.OPEN)) {
@@ -3437,62 +3750,21 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       logEvent('Personal AI instructions saved to the robot', 'text-emerald-400 font-semibold');
     });
 
-    saveAiKeyBtn?.addEventListener('click', () => {
-      let key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
-      if ((key.startsWith('AQ.') || key.startsWith('AIza')) && aiProviderSelect) {
-        aiProviderSelect.value = 'gemini';
-      }
-      const p = aiProviderSelect ? aiProviderSelect.value : '';
-      applyProviderLink(p);
-      key = aiApiKeyInput ? aiApiKeyInput.value.trim() : '';
-      if (!aiInputReady()) {
-        showToast(p === 'copilotrelay'
-          ? 'Add the LAN relay URL, model auto, and 32+ character token'
-          : 'Add the provider link, model, and API key', false);
-        refreshAiSaveState();
-        return;
-      }
-      localStorage.setItem('penbot_ai_provider', p);
-      const profile = {
-        baseUrl: aiBaseUrlInput.value.trim(),
-        model: aiModelInput.value.trim(),
-        apiKey: key,
-        hasKey: key.length > 0
-      };
-      aiProviderProfiles[p] = profile;
-      configuredAiProviders[p] = true;
-      persistProviderProfileMeta(p, profile);
-      Object.keys(localStorage).filter((name) => name === 'penbot_ai_key' || name.startsWith('penbot_ai_key_'))
-        .forEach((name) => localStorage.removeItem(name));
-      updateAiKeyBadge();
-      const sent = pushAiConfig();
-      if (!sent) {
-        showToast('Open this page from the robot, then tap Save again', false);
-        const live = document.getElementById('aiLiveStatus');
-        if (live) live.textContent = 'This phone is not linked. Open the page from the robot, then tap Save again.';
-        refreshAiSaveState();
-        return;
-      }
-      // Keep the key visible in the field after Save (stored on robot NVS).
-      if (aiApiKeyInput) aiApiKeyInput.value = key;
-      aiSavedSnapshot = aiSettingsSnapshot();
-      setAiSaveStable(true);
-      const live = document.getElementById('aiLiveStatus');
-      if (live) live.textContent = 'Sent to the robot. Talk into its microphone.';
-      showToast('Saved. Robot is using ' + p);
-      logEvent(`AI configuration sent to the robot (${p})`, 'text-emerald-400 font-semibold');
-      setTimeout(refreshAiProviderStatus, 500);
-      refreshAiSaveState();
-    });
+    saveGeminiBtn?.addEventListener('click', () => saveProvider('gemini'));
+    saveGroqBtn?.addEventListener('click', () => saveProvider('groq'));
+    saveNexusBtn?.addEventListener('click', () => saveProvider('nexuslink'));
 
-    toggleAiKeyVisibility?.addEventListener('click', () => {
-      if (aiApiKeyInput.type === 'password') {
-        aiApiKeyInput.type = 'text';
-        toggleAiKeyVisibility.textContent = 'Hide Key';
-      } else {
-        aiApiKeyInput.type = 'password';
-        toggleAiKeyVisibility.textContent = 'Show Key';
-      }
+    toggleGeminiKeyVisibility?.addEventListener('click', () => {
+      aiKeyVisibility.gemini = !aiKeyVisibility.gemini;
+      syncKeyVisibility('gemini');
+    });
+    toggleGroqKeyVisibility?.addEventListener('click', () => {
+      aiKeyVisibility.groq = !aiKeyVisibility.groq;
+      syncKeyVisibility('groq');
+    });
+    toggleNexusKeyVisibility?.addEventListener('click', () => {
+      aiKeyVisibility.nexuslink = !aiKeyVisibility.nexuslink;
+      syncKeyVisibility('nexuslink');
     });
 
     // -------------------------------------------------------------------------
@@ -3714,7 +3986,6 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     });
 
     applyTimezoneUi();
-    enhanceNativeSelect(document.getElementById('aiProviderSelect'));
     enhanceNativeSelect(document.getElementById('timezoneSelect'));
     setInterval(() => {
       if (clockPreviewText) clockPreviewText.textContent = formatClock12();

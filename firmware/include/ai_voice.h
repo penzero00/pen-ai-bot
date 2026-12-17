@@ -61,6 +61,21 @@ void aiCopyProviderConfig(const char* provider, char* baseUrl, size_t baseUrlLen
                          char* model, size_t modelLen);
 // Copies the NVS-saved API key for a provider (empty string if none).
 void aiCopyProviderKey(const char* provider, char* apiKey, size_t apiKeyLen);
+// Gemini + Groq key rotation (up to AI_KEY_SLOTS keys each, NVS k_<p>, k_<p>1..k_<p>4).
+#define AI_KEY_SLOTS 5
+// Replace all saved keys for gemini/groq (count 0 clears). Empty model keeps the saved one.
+void aiNoteProviderKeys(const char* provider, const char* const* keys, size_t count,
+                        const char* model);
+// Save NexusLink optional LAN/phone endpoint, model, and key (empty key clears).
+void aiNoteNexusLink(const char* baseUrl, const char* model, const char* key);
+// After a dashboard key save: pick primary chat brain, restart rotation at key 1.
+void aiApplyKeySave();
+// Raw saved key in one slot (0-based), empty if none.
+void aiCopyProviderKeySlot(const char* provider, uint8_t slot, char* apiKey, size_t apiKeyLen);
+// Shared rotation slot (0-based) used by both Gemini and Groq right now.
+uint8_t aiCurrentKeySlot();
+// Advance Gemini + Groq to the next saved key slot (1→2→…→5→1). Call once per voice turn.
+void aiRotateApiKeys();
 void aiCopyUsageStatus(AiUsageStatus* status);
 void aiCopyPersonalInstruction(char* instruction, size_t instructionLen);
 void aiNotePrompt(const char* prompt);
