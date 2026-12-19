@@ -925,12 +925,61 @@
         </div>
       </div>
 
+        <style>
+          .vl { border: 1px solid rgba(255,255,255,0.08); background: rgba(9,9,11,0.6); border-radius: 0.75rem; padding: 0.5rem 0.6rem; display: flex; flex-direction: column; gap: 0.4rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+          .vl-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+          .vl-now { display: flex; align-items: center; gap: 0.45rem; min-width: 0; }
+          .vl-dot { width: 0.6rem; height: 0.6rem; border-radius: 9999px; background: #52525b; flex-shrink: 0; }
+          .vl-dot.pulse { animation: vlPulse 0.9s ease-in-out infinite; }
+          @keyframes vlPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
+          @media (prefers-reduced-motion: reduce) { .vl-dot.pulse { animation: none; } }
+          .vl-stage { font-size: 12px; font-weight: 600; color: #e4e4e7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .vl-time { font-size: 10px; color: #a1a1aa; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+          .vl-lock { font-size: 10px; padding: 0.1rem 0.45rem; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.12); color: #a1a1aa; white-space: nowrap; flex-shrink: 0; }
+          .vl-lock.on { color: #fcd34d; border-color: rgba(252,211,77,0.45); background: rgba(252,211,77,0.08); }
+          .vl-steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.25rem; }
+          .vl-step { font-size: 9px; text-align: center; padding: 0.2rem 0.1rem; border-radius: 0.4rem; border: 1px solid rgba(255,255,255,0.06); color: #71717a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+          .vl-step.on { color: #09090b; font-weight: 700; border-color: transparent; }
+          .vl-row { display: flex; align-items: center; gap: 0.45rem; font-size: 10px; color: #a1a1aa; }
+          .vl-row .vl-lbl { width: 2.2rem; flex-shrink: 0; }
+          .vl-bar { flex: 1; height: 0.35rem; border-radius: 9999px; background: #27272a; overflow: hidden; }
+          .vl-bar > div { height: 100%; width: 0%; background: #34d399; border-radius: 9999px; transition: width 0.1s linear; }
+          .vl-row .vl-val { min-width: 4.2rem; text-align: right; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+          .vl-hidden { display: none; }
+        </style>
       <!-- Chat with Chuwi (typed + voice → text transcript) -->
       <div class="glass rounded-2xl p-3 flex flex-col gap-2">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs mono uppercase text-zinc-300 font-semibold">Chat</span>
           <span id="aiLiveStatus" class="text-[10px] mono text-zinc-500 truncate text-right">Waiting for robot link…</span>
         </div>
+          <div id="voiceLive" class="vl" role="status" aria-live="off">
+            <div class="vl-top">
+              <div class="vl-now">
+                <span id="vlDot" class="vl-dot"></span>
+                <span id="vlStage" class="vl-stage">Waiting for robot…</span>
+                <span id="vlTime" class="vl-time"></span>
+              </div>
+              <span id="vlLock" class="vl-lock">Free to move</span>
+            </div>
+            <div class="vl-steps">
+              <span class="vl-step" data-step="0">Listening</span>
+              <span class="vl-step" data-step="1">Recording</span>
+              <span class="vl-step" data-step="2">Transcribing</span>
+              <span class="vl-step" data-step="3">Thinking</span>
+              <span class="vl-step" data-step="4">Speaking</span>
+            </div>
+            <div class="vl-row">
+              <span class="vl-lbl">Mic</span>
+              <div class="vl-bar"><div id="vlMic"></div></div>
+              <span id="vlMicTxt" class="vl-val">—</span>
+            </div>
+            <div id="vlConvoRow" class="vl-row vl-hidden">
+              <span class="vl-lbl">Quiet</span>
+              <div class="vl-bar"><div id="vlConvo" style="background:#fcd34d"></div></div>
+              <span id="vlConvoTxt" class="vl-val"></span>
+            </div>
+          </div>
         <div id="aiChatLog" class="ai-chat-log h-56 overflow-y-auto flex flex-col gap-1.5 rounded-xl bg-zinc-950/60 border border-white/5 p-2"
              role="log" aria-live="polite" aria-relevant="additions">
           <div id="aiChatEmpty" class="text-[10px] mono text-zinc-500 text-center py-8 px-3">
@@ -2449,6 +2498,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       ws.onmessage = (e) => {
         try {
           const data = JSON.parse(e.data);
+          // Fast voice-status packet: handle it alone, skip the full telemetry pass.
+          if (data.voice && data.aiReady === undefined) { updateVoiceLive(data.voice); return; }
           if (data.wifiConnected !== undefined) {
             updateWifiUi({
               connected: data.wifiConnected,
@@ -3555,9 +3606,88 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       return true;
     }
 
+    // Live voice status (1.4.32): the robot pushes {voice:{...}} the moment its
+    // stage changes; timers tick locally between packets so the display tracks
+    // the robot's listening / recording / thinking / speaking in real time.
+    const VL_STAGES = {
+      listen: ['Listening', '#22d3ee', 0],
+      record: ['Recording', '#fb7185', 1],
+      transcribe: ['Transcribing', '#fbbf24', 2],
+      think: ['Thinking', '#a78bfa', 3],
+      voice: ['Preparing voice', '#34d399', 4],
+      speak: ['Speaking', '#34d399', 4]
+    };
+    let vlState = null;
+    let vlRecvAt = 0;
+    let vlTimer = null;
+
+    function updateVoiceLive(v) {
+      if (!v || !v.stage) return;
+      vlState = v;
+      vlRecvAt = performance.now();
+      renderVoiceLive();
+      if (!vlTimer) vlTimer = setInterval(renderVoiceLive, 100);
+    }
+
+    function renderVoiceLive() {
+      const root = document.getElementById('voiceLive');
+      if (!root || !vlState) return;
+      const v = vlState;
+      const age = performance.now() - vlRecvAt;
+      const stale = age > 1500;
+      const info = VL_STAGES[v.stage] || VL_STAGES.listen;
+      const name = (state.botName || 'CHUWI');
+      let label = info[0];
+      if (v.stage === 'listen') label = v.convo ? 'Listening for follow-up' : 'Listening for "' + name + '"';
+      const dot = document.getElementById('vlDot');
+      const stageEl = document.getElementById('vlStage');
+      const timeEl = document.getElementById('vlTime');
+      stageEl.textContent = stale ? 'Robot link lost' : label;
+      timeEl.textContent = stale ? '' : ((v.ms + age) / 1000).toFixed(1) + 's';
+      dot.style.background = stale ? '#52525b' : info[1];
+      dot.classList.toggle('pulse', !stale && v.stage !== 'listen');
+      root.querySelectorAll('.vl-step').forEach((el) => {
+        const on = !stale && Number(el.dataset.step) === info[2];
+        el.classList.toggle('on', on);
+        el.style.background = on ? info[1] : '';
+      });
+      const thr = Math.max(120, (v.floor || 0) * 1.9);
+      const pct = stale ? 0 : Math.min(100, ((v.mic || 0) / (thr * 2)) * 100);
+      const micBar = document.getElementById('vlMic');
+      const micTxt = document.getElementById('vlMicTxt');
+      micBar.style.width = pct.toFixed(0) + '%';
+      micBar.style.background = v.voiced ? '#34d399' : '#52525b';
+      if (stale) { micTxt.textContent = '—'; micTxt.style.color = ''; }
+      else if (!v.micOk) { micTxt.textContent = 'no signal'; micTxt.style.color = '#fb7185'; }
+      else { micTxt.textContent = v.voiced ? 'voice' : 'quiet'; micTxt.style.color = v.voiced ? '#34d399' : ''; }
+      const lock = document.getElementById('vlLock');
+      lock.classList.toggle('on', !stale && !!v.locked);
+      lock.textContent = stale ? '—' : (v.locked ? 'Locked: wheels, neck, sensors off' : 'Free to move');
+      const row = document.getElementById('vlConvoRow');
+      const show = !stale && (v.convo || v.locked);
+      row.classList.toggle('vl-hidden', !show);
+      if (show) {
+        const bar = document.getElementById('vlConvo');
+        const txt = document.getElementById('vlConvoTxt');
+        if (v.convo && v.stage === 'listen') {
+          const left = Math.max(0, (v.left || 0) - age);
+          bar.style.width = Math.min(100, (left / (v.total || 5000)) * 100).toFixed(0) + '%';
+          txt.textContent = 'unlock ' + (left / 1000).toFixed(1) + 's';
+        } else {
+          bar.style.width = '100%';
+          txt.textContent = 'timer held';
+        }
+      }
+    }
+
     function updateAiLiveStatus(data) {
       const el = document.getElementById('aiLiveStatus');
       if (!el || !data) return;
+      if (data.voice) {
+        updateVoiceLive(data.voice);
+        // Voice-only packet: nothing else to refresh.
+        if (data.aiReady === undefined && data.voicePhase === undefined) return;
+      }
       const phase = data.voicePhase || '';
       const heard = (data.heard || '').trim();
       const reply = (data.reply || '').trim();

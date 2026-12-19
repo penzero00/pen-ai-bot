@@ -91,9 +91,9 @@ Official 44-pin header layout for the **ESP32-S3 DevKitC-1** board (USB ports fa
 
 | GPIO | Role |
 | :---: | :--- |
-| **4** | Mic `SD` |
-| **5** | Mic `WS` |
-| **6** | Mic `SCK` |
+| **4** | Mic `WS` |
+| **5** | Mic `SCK` |
+| **6** | Mic `SD` |
 | **7** | Amp `DIN` |
 | **15** | Amp `BCLK` |
 | **16** | Amp `LRC` |
@@ -327,7 +327,7 @@ VL53L0X is uninstalled. **GPIO 8** is back TCRT `D0`. **GPIO 41** is left open.
 | **VCC** | **`3V3`** (HC-SR04P) or **5V** (classic HC-SR04) | |
 | **GND** | Star GND | |
 | **TRIG** | **`GPIO 1`** | |
-| **ECHO** | **`GPIO 42`** | Moved off GPIO 5 (mic WS) |
+| **ECHO** | **`GPIO 42`** | Moved off GPIO 5 (mic SCK) |
 
 ---
 
@@ -348,7 +348,7 @@ DevKitC-1 v1.1 RGB LED **is GPIO 38** — leave 38 disconnected. Covering the mo
 ### 5.9 Capacitive Touch Standoff
 
 - Brass standoff → **`GPIO 2`** (`TOUCH2`, Right J3 Pin 5).  
-- Moved off GPIO 4 (now mic `SD`).
+- Moved off GPIO 4 (now mic `WS`).
 
 ---
 

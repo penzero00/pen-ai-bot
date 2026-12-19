@@ -597,6 +597,18 @@ static bool ampStart() {
   return true;
 }
 
+// Mic wiring is FIXED (user-confirmed 2026-12-18): SD=GPIO6, SCK=GPIO5,
+// WS=GPIO4, L/R→GND, GND→GND. Never probe or retry other pins.
+static volatile bool gMicSignalSeen = false;      // any non-constant data since boot
+static volatile uint32_t gMicLastLiveMs = 0;    // last non-zero/non-constant mic frame
+static volatile int32_t gMicRawWord = 0;        // last raw 32-bit left word
+static volatile int32_t gMicRawWordR = 0;       // last raw 32-bit right word
+
+static bool penbotMicSignalLive() {
+  const uint32_t last = gMicLastLiveMs;
+  return last != 0 && (uint32_t)(millis() - last) <= 3000u;
+}
+
 static bool micStart() {
   if (micReady) return true;
   micI2s.setPins(PIN_MIC_SCK, PIN_MIC_WS, -1, PIN_MIC_SD);
@@ -604,6 +616,8 @@ static bool micStart() {
     Serial.printf("[Mic] ESP_I2S begin failed, err=%d\n", micI2s.lastError());
     return false;
   }
+  gpio_pullup_dis((gpio_num_t)PIN_MIC_SD);
+  gpio_pulldown_en((gpio_num_t)PIN_MIC_SD);
   micReady = true;
   Serial.println("[Mic] INMP441 ready (I2S0, 16 kHz, 32-bit stereo, left slot).");
   return true;
@@ -744,7 +758,9 @@ static volatile bool micKeepFull = false;
 static int vadHoldSamples = 0;
 
 static int16_t processCleanAudio(int32_t raw32) {
-  float x = (float)(raw32 >> 16);
+  // INMP441 outputs 24-bit audio left-aligned in a 32-bit slot; >> 14 gives
+  // lossless +12 dB gain using the real lower bits (vs >> 16).
+  float x = (float)(raw32 >> 14);
   float yh = hp_b0 * x + hpd1;
   hpd1 = hp_b1 * x - hp_a1 * yh + hpd2;
   hpd2 = hp_b2 * x - hp_a2 * yh;
@@ -762,10 +778,10 @@ static int16_t processCleanAudio(int32_t raw32) {
   shortEnv += (absSample - shortEnv) * 0.02f;
   if (shortEnv < noiseFloor) noiseFloor += (shortEnv - noiseFloor) * 0.04f;
   else noiseFloor += (shortEnv - noiseFloor) * 0.00025f;
-  noiseFloor = constrain(noiseFloor, 25.0f, 600.0f);
+  noiseFloor = constrain(noiseFloor, 25.0f, 900.0f);
 
-  // Balanced gate: block soft hiss, still catch desk-distance speech.
-  float voiceThreshold = fmaxf(120.0f, noiseFloor * 1.9f);
+  // Relaxed gate: catch softer / desk-distance speech reliably.
+  float voiceThreshold = fmaxf(80.0f, noiseFloor * 1.8f);
   float targetVad = 0.0f;
   if (shortEnv > voiceThreshold) {
     vadHoldSamples = 2400;  // ~150ms hold
@@ -805,11 +821,53 @@ static int16_t processCleanAudio(int32_t raw32) {
 static void micWarmup() {
   if (!micStart()) return;
   static int32_t warmBuf[256 * 2];
+  int32_t lMin = INT32_MAX, lMax = INT32_MIN, rMin = INT32_MAX, rMax = INT32_MIN;
+  size_t totalFrames = 0;
   for (int k = 0; k < 15; k++) {
-    micI2s.readBytes((char*)warmBuf, sizeof(warmBuf));
-    for (size_t i = 0; i < 256; i++) processCleanAudio(warmBuf[i * 2]);
+    size_t bytes = micI2s.readBytes((char*)warmBuf, sizeof(warmBuf));
+    size_t frames = bytes / (2 * sizeof(int32_t));
+    totalFrames += frames;
+    for (size_t i = 0; i < frames; i++) {
+      const int32_t l = warmBuf[i * 2] >> 16, r = warmBuf[i * 2 + 1] >> 16;
+      if (l < lMin) lMin = l;
+      if (l > lMax) lMax = l;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+      processCleanAudio(warmBuf[i * 2]);
+    }
+  }
+  const bool flatline = (totalFrames == 0) || (lMax <= lMin && rMax <= rMin);
+  if (flatline) {
+    Serial.println("[Mic] Boot stream flatlined — performing single I2S0 wakeup restart");
+    micI2s.end();
+    micReady = false;
+    vTaskDelay(pdMS_TO_TICKS(40));
+    if (!micStart()) return;
+    for (int k = 0; k < 25; k++) {
+      micI2s.readBytes((char*)warmBuf, sizeof(warmBuf));
+    }
+    hpd1 = hpd2 = lpd1 = lpd2 = nd1 = nd2 = n120_d1 = n120_d2 = 0.0f;
+    shortEnv = 0.0f;
+    noiseFloor = 60.0f;
+    vadHoldSamples = 0;
+    for (int k = 0; k < 15; k++) {
+      size_t bytes = micI2s.readBytes((char*)warmBuf, sizeof(warmBuf));
+      size_t frames = bytes / (2 * sizeof(int32_t));
+      for (size_t i = 0; i < frames; i++) processCleanAudio(warmBuf[i * 2]);
+    }
   }
   Serial.printf("[Mic] Noise floor armed at %.0f\n", noiseFloor);
+}
+
+void penbotMicFlush() {
+  if (!micReady) return;
+  static int32_t flushBuf[256 * 2];
+  for (int k = 0; k < 6; k++) {
+    size_t got = micI2s.readBytes((char*)flushBuf, sizeof(flushBuf));
+    if (got == 0) break;
+  }
+  shortEnv = 0.0f;
+  vadHoldSamples = 0;
 }
 
 #if PENBOT_VOICE_DIAG
@@ -817,6 +875,10 @@ static volatile int32_t gMicRawPpL = 0, gMicRawPpR = 0;      // peak-to-peak, ra
 static volatile int32_t gMicRawLastL = 0, gMicRawLastR = 0;  // one raw 32-bit word per slot
 static volatile uint32_t gMicRawFrames = 0;
 #endif
+
+static volatile int32_t gMicPpL = 0, gMicPpR = 0;  // smoothed raw peak-to-peak
+static volatile uint8_t gMicSlot = 0;              // 0 = left, 1 = right
+static volatile uint32_t gMicFramesTotal = 0;
 
 size_t penbotMicPull(int16_t* dst, size_t maxSamples) {
   if (!micReady || !dst || maxSamples == 0) return 0;
@@ -846,12 +908,37 @@ size_t penbotMicPull(int16_t* dst, size_t maxSamples) {
     gMicRawFrames += (uint32_t)frames;
   }
 #endif
+  if (frames > 0) {
+    int32_t lMin = INT32_MAX, lMax = INT32_MIN, rMin = INT32_MAX, rMax = INT32_MIN;
+    for (size_t i = 0; i < frames; i++) {
+      const int32_t rawL = raw[i * 2], rawR = raw[i * 2 + 1];
+      const int32_t l = rawL >> 16, r = rawR >> 16;
+      if (l < lMin) lMin = l;
+      if (l > lMax) lMax = l;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+    }
+    const int32_t ppL = lMax - lMin, ppR = rMax - rMin;
+    // Fast attack, smooth release with ceiling division so small pp (1..15) never truncates to 0.
+    gMicPpL = (ppL > gMicPpL) ? ppL : (gMicPpL - (gMicPpL - ppL + 7) / 8);
+    gMicPpR = (ppR > gMicPpR) ? ppR : (gMicPpR - (gMicPpR - ppR + 7) / 8);
+    gMicFramesTotal += (uint32_t)frames;
+    gMicRawWord = raw[0];
+    gMicRawWordR = raw[1];
+    if (ppL > 0 || ppR > 0) {
+      gMicSignalSeen = true;
+      gMicLastLiveMs = millis();
+    }
+    // L/R is wired to GND (LEFT slot fixed). Never let a floating right-slot
+    // spike switch audio away from the wired slot.
+    gMicSlot = 0;
+  }
   for (size_t i = 0; i < frames; i++) dst[i] = processCleanAudio(raw[i * 2]);
   return frames;
 }
 
 bool penbotMicVoiced() {
-  float thr = fmaxf(120.0f, noiseFloor * 1.9f);
+  float thr = fmaxf(80.0f, noiseFloor * 1.8f);
   return shortEnv > thr || vadHoldSamples > 0;
 }
 
@@ -884,6 +971,21 @@ void penbotClearVoiceSession() { voiceSessionUntil = 0; }
 
 bool penbotVoiceSessionHold() {
   return (int32_t)(millis() - voiceSessionUntil) < 0;
+}
+
+static volatile uint32_t voiceTurnLockUntil = 0;
+
+void penbotMarkVoiceTurnLock(uint32_t ms) {
+  uint32_t until = millis() + ms;
+  if (until == 0) until = 1;
+  voiceTurnLockUntil = until;
+}
+
+void penbotClearVoiceTurnLock() { voiceTurnLockUntil = 0; }
+
+bool penbotVoiceTurnLocked() {
+  const uint32_t until = voiceTurnLockUntil;
+  return until != 0 && (int32_t)(millis() - until) < 0;
 }
 
 bool penbotAmpEnsure() { return ampStart(); }
@@ -1054,7 +1156,7 @@ void penbotRequestEmotionCue(uint8_t emotion) {
 
 static void cuePlayNotes(const CueNote* notes, size_t count, float ampScale = 1.0f,
                         bool allowWhileVoice = false) {
-  if (!cuePlaybackAllowed()) return;  // pack: procedural eyes only, no amp burst
+  if (!cuePlaybackAllowed() || penbotVoiceTurnLocked()) return;  // pack/voice-turn gate
   if (!notes || count == 0 || penbotEarBusy()) return;
   // Voice always owns the amp: never start an emotion cue on top of a spoken
   // line (or the cue lands as a stray chirp between words).
@@ -1187,7 +1289,8 @@ void penbotServiceEmotionCues() {
     if (ageMs >= 1800UL) {
       gCueReq = 0xFF;
     } else if (!penbotEarBusy() && !penbotAudioHold() &&
-               !penbotVoiceSessionHold() && !penbotMotionHold() &&
+               !penbotVoiceSessionHold() && !penbotVoiceTurnLocked() &&
+               !penbotMotionHold() &&
                (penbotUsbRail() || !capRechargingNow())) {
       // Amp only wakes once wheels + neck are really off and VM has recovered.
       gCuePowerHold = true;
@@ -1209,7 +1312,7 @@ void penbotServiceEmotionCues() {
     return;
   }
   if (!penbotEarBusy() && !penbotAudioHold() && !penbotVoiceSessionHold() &&
-      !penbotMotionHold() &&
+      !penbotVoiceTurnLocked() && !penbotMotionHold() &&
       (penbotUsbRail() || !capRechargingNow()) &&
       (nextSnoreMs == 0 || (int32_t)(millis() - nextSnoreMs) >= 0)) {
     penbotPlayEmotionCue((uint8_t)EMOTION_SLEEP);
@@ -1591,6 +1694,8 @@ static void notifyVoicePhase(const char* phase) {
   serializeJson(note, payload);
   ws.textAll(payload);
 }
+
+bool penbotAmpPlaying() { return (gPowerShedFlags & POWER_SHED_AUDIO) != 0; }
 
 // Same 3-second record-then-playback path as the validated mic/speaker test.
 void penbotRunVoiceLoopback() {
@@ -2330,8 +2435,9 @@ static void renderVoiceDiagScreen() {
   if (!micReady) {
     verdict = "MIC I2S DID NOT START";
   } else if (!dataFlowing) {
-    verdict = "WAITING FOR MIC DATA";
-    vColor = cWarn;
+    const bool aiBusy = strcmp(s.stage, "LISTENING") != 0 && strcmp(s.stage, "RECORDING") != 0;
+    verdict = aiBusy ? "MIC PAUSED (AI BUSY)" : "WAITING FOR MIC DATA";
+    vColor = aiBusy ? cDim : cWarn;
   } else if (ppL == 0 && ppR == 0) {
     verdict = (rawL == -1 || rawR == -1) ? "SD STUCK HIGH (short to 3V3?)"
                                          : "NO SIGNAL: SD/VDD/GND/WS/SCK";
@@ -3330,14 +3436,10 @@ static uint16_t readCliffAdcMedian(uint8_t pin) {
   return s[n / 2];
 }
 
-static uint16_t gBackCliffDeskRef11 = CLIFF_BACK_REF_DEFAULT;
-// Latest raw GPIO 8 ADC_11db median (0..4095) for live dashboard tuning.
-static volatile uint16_t gBackCliffRaw11 = 0;
-// If back sensor is stuck at 3.3V rail (~4095) at boot while front sees desk,
-// suppress false SCARED/forward-lunge until it actually reads desk once.
-static bool gBackCliffStuckHigh = false;
+static uint16_t gBackA0DeskRef = CLIFF_BACK_REF_DEFAULT;
+static bool gBackA0StuckHigh = false;
 
-static uint16_t readBackCliffRaw11Median() {
+static uint16_t readBackCliffA0Median() {
   analogSetPinAttenuation(PIN_CLIFF_BACK_L, ADC_11db);
   const int n = 8;
   uint16_t s[8];
@@ -3354,12 +3456,11 @@ static uint16_t readBackCliffRaw11Median() {
   return s[n / 2];
 }
 
-static uint16_t readBackCliffAdc(bool frontOnDesk) {
-  // Back TCRT5000 D0 on GPIO 8 (ADC1_CH7), ADC_11db — pot max-CCW desk is
-  // ~600–700 raw; cliff / lost reflection pulls toward rail. Super-sensitive
-  // trip just above learned desk ref so red-zone fires early.
-  const uint16_t raw11 = readBackCliffRaw11Median();
-  gBackCliffRaw11 = raw11;
+static uint16_t readBackCliffA0State(bool frontOnDesk, uint16_t* rawOut) {
+  // Back TCRT5000 A0 on GPIO 8 (ADC1_CH7), ADC_11db — continuous analog
+  // voltage independent of the D0 comparator pot/LED. Auto-calibrated at boot.
+  const uint16_t raw11 = readBackCliffA0Median();
+  if (rawOut) *rawOut = raw11;
   const uint32_t now = millis();
   static uint32_t railSince = 0;
   static uint32_t offRailSince = 0;
@@ -3367,10 +3468,10 @@ static uint16_t readBackCliffAdc(bool frontOnDesk) {
   if (onRail && frontOnDesk) {
     offRailSince = 0;
     if (railSince == 0) railSince = now ? now : 1;
-    if (!gBackCliffStuckHigh &&
+    if (!gBackA0StuckHigh &&
         (now - railSince) >= (uint32_t)CLIFF_BACK_STUCK_RUN_MS) {
-      gBackCliffStuckHigh = true;
-      Serial.printf("[Cliff] BL GPIO%d stuck at rail (%u) %lums while front=desk "
+      gBackA0StuckHigh = true;
+      Serial.printf("[Cliff] BL A0 GPIO%d stuck at rail (%u) %lums while front=desk "
                     "-> back sensor ignored until it reads desk\n",
                     PIN_CLIFF_BACK_L, (unsigned)raw11,
                     (unsigned long)(now - railSince));
@@ -3378,43 +3479,36 @@ static uint16_t readBackCliffAdc(bool frontOnDesk) {
   } else {
     railSince = 0;
   }
-  if (gBackCliffStuckHigh) {
+  if (gBackA0StuckHigh) {
     if (!onRail) {
       if (offRailSince == 0) offRailSince = now ? now : 1;
       if ((now - offRailSince) >= (uint32_t)CLIFF_BACK_FAULT_CLEAR_MS) {
-        gBackCliffStuckHigh = false;
+        gBackA0StuckHigh = false;
         offRailSince = 0;
-        Serial.printf("[Cliff] BL GPIO%d recovered (%u) -> back sensor trusted\n",
+        Serial.printf("[Cliff] BL A0 GPIO%d recovered (%u) -> back sensor trusted\n",
                       PIN_CLIFF_BACK_L, (unsigned)raw11);
       }
     } else {
       offRailSince = 0;
     }
-    if (gBackCliffStuckHigh) return (uint16_t)CLIFF_BACK_SCALE_DESK;
+    if (gBackA0StuckHigh) return (uint16_t)CLIFF_BACK_SCALE_DESK;
   }
   uint16_t trip11 =
       (uint16_t)min((int)CLIFF_BACK_TRIP_CEIL,
-                    (int)gBackCliffDeskRef11 + (int)CLIFF_BACK_TRIP_DELTA);
+                    (int)gBackA0DeskRef + (int)CLIFF_BACK_TRIP_DELTA);
   if (trip11 < (uint16_t)CLIFF_BACK_TRIP_FLOOR)
     trip11 = (uint16_t)CLIFF_BACK_TRIP_FLOOR;
-  // Never put trip below (ref + small margin) when ref is already high.
   const uint16_t minAboveRef =
-      (uint16_t)(gBackCliffDeskRef11 + (uint16_t)CLIFF_BACK_TRIP_DELTA);
+      (uint16_t)(gBackA0DeskRef + (uint16_t)CLIFF_BACK_TRIP_DELTA);
   if (trip11 < minAboveRef) trip11 = minAboveRef;
   const uint16_t clear11 =
       (trip11 > (uint16_t)CLIFF_BACK_CLEAR_HYST)
           ? (uint16_t)(trip11 - (uint16_t)CLIFF_BACK_CLEAR_HYST)
           : 0;
-  const bool d0High =
-#if CLIFF_BACK_D0_AS_CLIFF
-      (gpio_get_level((gpio_num_t)PIN_CLIFF_BACK_L) != 0);
-#else
-      false;
-#endif
   static bool backWasAir = false;
-  if (raw11 > trip11 || d0High) {
+  if (raw11 > trip11) {
     backWasAir = true;
-  } else if (raw11 <= clear11 && !d0High) {
+  } else if (raw11 <= clear11) {
     backWasAir = false;
   }
   return backWasAir ? (uint16_t)CLIFF_AIR_MM : (uint16_t)CLIFF_BACK_SCALE_DESK;
@@ -3433,7 +3527,7 @@ static void bindBackCliffGpio() {
   CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG,
                       USB_SERIAL_JTAG_USB_JTAG_BRIDGE_EN);
   bindHiZGpio(GPIO_NUM_41, IO_MUX_GPIO41_REG, FUNC_MTDI_GPIO41);
-  // GPIO 8 ADC_11db (pot-tuned). Never gpio_config(FUNC_GPIO) — drops ADC.
+  // GPIO 8 A0 auto-calibrated ADC_11db (independent of D0 pot/LED).
   gpio_hold_dis((gpio_num_t)PIN_CLIFF_BACK_L);
   pinMode(PIN_CLIFF_BACK_L, INPUT);
   gpio_pullup_dis((gpio_num_t)PIN_CLIFF_BACK_L);
@@ -3505,27 +3599,26 @@ void TaskCore1Hardware(void *pvParameters) {
   }
   {
     uint32_t sumF = 0;
-    uint32_t sumB11 = 0;
+    uint32_t sumB = 0;
     for (int i = 0; i < CLIFF_CAL_SAMPLES; i++) {
       sumF += readCliffAdcMedian(PIN_CLIFF_FRONT_R);
-      sumB11 += readBackCliffRaw11Median();
+      sumB += readBackCliffA0Median();
       vTaskDelay(pdMS_TO_TICKS(4));
     }
     const uint16_t avgF = (uint16_t)(sumF / (uint32_t)CLIFF_CAL_SAMPLES);
-    const uint16_t avgB11 = (uint16_t)(sumB11 / (uint32_t)CLIFF_CAL_SAMPLES);
-    // Learn pot-tuned desk baseline (max-CCW ~600–700). Reject rail as air.
-    gBackCliffDeskRef11 = (avgB11 <= (uint16_t)CLIFF_BACK_REF_MAX)
-                              ? avgB11
-                              : (uint16_t)CLIFF_BACK_REF_DEFAULT;
-    if (gBackCliffDeskRef11 < (uint16_t)CLIFF_BACK_REF_MIN)
-      gBackCliffDeskRef11 = (uint16_t)CLIFF_BACK_REF_DEFAULT;
-    gBackCliffStuckHigh = (avgF <= (uint16_t)CLIFF_ADC_DESK_MAX) &&
-                          (avgB11 >= (uint16_t)CLIFF_BACK_STUCK_HIGH);
+    const uint16_t avgB = (uint16_t)(sumB / (uint32_t)CLIFF_CAL_SAMPLES);
+    gBackA0DeskRef = (avgB <= (uint16_t)CLIFF_BACK_REF_MAX)
+                         ? avgB
+                         : (uint16_t)CLIFF_BACK_REF_DEFAULT;
+    if (gBackA0DeskRef < (uint16_t)CLIFF_BACK_REF_MIN)
+      gBackA0DeskRef = (uint16_t)CLIFF_BACK_REF_DEFAULT;
+    gBackA0StuckHigh = (avgF <= (uint16_t)CLIFF_ADC_DESK_MAX) &&
+                       (avgB >= (uint16_t)CLIFF_BACK_STUCK_HIGH);
     Serial.printf(
-        "[Core 1] Cliff ADC desk: RF GPIO%d=%u  BL GPIO%d raw11=%u ref11=%u%s\n",
-        PIN_CLIFF_FRONT_R, (unsigned)avgF, PIN_CLIFF_BACK_L,
-        (unsigned)avgB11, (unsigned)gBackCliffDeskRef11,
-        gBackCliffStuckHigh ? " (STUCK-HIGH suppressed until desk seen)" : "");
+        "[Core 1] Cliff ADC desk: RF GPIO%d=%u  BL A0 GPIO%d=%u ref=%u%s\n",
+        PIN_CLIFF_FRONT_R, (unsigned)avgF, PIN_CLIFF_BACK_L, (unsigned)avgB,
+        (unsigned)gBackA0DeskRef,
+        gBackA0StuckHigh ? " (STUCK-HIGH suppressed until desk seen)" : "");
   }
 #if PIN_BATTERY_ADC >= 0
   analogReadResolution(12);
@@ -4332,7 +4425,14 @@ void TaskCore1Hardware(void *pvParameters) {
     // it on powerLock — that zeroed web RC / danger / idle on false wakes.
     // Amp/cues own the drivetrain. Mic listen / STT must NOT — that froze
     // web RC, idle fidget and the danger zone before any "yes" was spoken.
-    bool powerLock = penbotAudioHold() || cueMotionHold;
+    const bool voiceDriveActive =
+        voiceMoveUntil != 0 && (int32_t)(nowMs - voiceMoveUntil) < 0;
+    const bool turnLock = penbotVoiceTurnLocked() && !voiceDriveActive;
+    bool powerLock = penbotAudioHold() || cueMotionHold || turnLock;
+    if (turnLock) {
+      idleAction = 0;
+      idleActionUntil = 0;
+    }
     if (powerLock) {
       voiceMoveUntil = 0;
       activeCmd.wheelLeft = 0;
@@ -4409,14 +4509,15 @@ void TaskCore1Hardware(void *pvParameters) {
       activeCmd.directDrive = false;
     }
 
-    // B. Cliffs: front ADC_2_5db (~315 desk); back ADC_11db pot-tuned
-    // (desk ~600–700 raw → mapped SCALE_DESK; cliff → AIR_MM).
+    // B. Cliffs: front D0 (GPIO 14, ADC_2_5db) + back A0 (GPIO 8, ADC_11db auto-cal).
     uint16_t frontAdc = 315;
-    uint16_t backAdc = 315;
+    uint16_t backAdc = CLIFF_BACK_SCALE_DESK;
+    uint16_t backRaw11 = gBackA0DeskRef;
     const bool audioBusy = penbotAudioHold() || penbotEarBusy() || penbotCueHold();
     if (networkReady) {
       frontAdc = readCliffAdcMedian(PIN_CLIFF_FRONT_R);
-      backAdc = readBackCliffAdc(frontAdc <= (uint16_t)CLIFF_ADC_DESK_MAX);
+      backAdc = readBackCliffA0State(frontAdc <= (uint16_t)CLIFF_ADC_DESK_MAX,
+                                     &backRaw11);
     }
     // gpio_get_level (not digitalRead) so periman keeps ADC on GPIO 14 / 8.
     const uint8_t cliffFrontRaw = (uint8_t)gpio_get_level((gpio_num_t)PIN_CLIFF_FRONT_R);
@@ -4458,10 +4559,10 @@ void TaskCore1Hardware(void *pvParameters) {
         (cliffFront && cliffBack) || (bothAirHold >= 3);
     if ((frameTick % 90) == 0) {
       Serial.printf(
-          "[Cliff] RF GPIO%d adc=%u %s trip=%d  BL GPIO%d raw11=%u %s trip=%d\n",
+          "[Cliff] RF GPIO%d adc=%u %s trip=%d  BL A0 GPIO%d raw11=%u %s trip=%d\n",
           PIN_CLIFF_FRONT_R, (unsigned)frontAdc,
           frontAdcCliff ? "CLIFF" : "DESK",
-          cliffFront ? 1 : 0, PIN_CLIFF_BACK_L, (unsigned)gBackCliffRaw11,
+          cliffFront ? 1 : 0, PIN_CLIFF_BACK_L, (unsigned)backRaw11,
           backAdcCliff ? "CLIFF" : "DESK",
           cliffBack ? 1 : 0);
     }
@@ -4890,7 +4991,7 @@ void TaskCore1Hardware(void *pvParameters) {
           Serial.printf("[Cliff] escape %s hold (RF=%d BL=%d raw11=%u)\n",
                         cliffEscapeDir > 0 ? "FORWARD" : "REVERSE",
                         cliffFront ? 1 : 0, cliffBack ? 1 : 0,
-                        (unsigned)gBackCliffRaw11);
+                        (unsigned)backRaw11);
         }
         lastUserActivityMs = nowMs;
         idleAction = 0;
@@ -5627,11 +5728,13 @@ void TaskCore1Hardware(void *pvParameters) {
           (uint32_t)(nowMs - bootEmotionStartMs) < 3000UL;
       // Voice/mic owns the amp: the emotion shows face-only, its chirp is
       // dropped (not replayed after the voice ends).
-      if (bootQuiet || penbotAudioHold() || penbotEarBusy()) {
+      if (bootQuiet || penbotAudioHold() || penbotEarBusy() ||
+          penbotVoiceTurnLocked()) {
         lastCueEmotion = displayEmotion;
       } else if (networkReady && !packSettling && !gWifiConnecting &&
           !gWifiJoinQuietLoads && cuePlaybackAllowed() &&
           !penbotAudioHold() && !penbotEarBusy() &&
+          !penbotVoiceTurnLocked() &&
           displayEmotion != lastCueEmotion &&
           (uint32_t)(nowMs - lastCueAtMs) >= (uint32_t)CUE_MIN_GAP_MS &&
           !cueWouldBlockEscape) {
@@ -6075,10 +6178,9 @@ void TaskCore1Hardware(void *pvParameters) {
       // Send the live sensor reading (front ADC / back mapped band) so the
       // dashboard keeps a real-time range value for tuning. Trip state is
       // still carried by cliffFrontRaw/cliffBackRaw and the boolean flags.
-      // Same ADC_2_5db raw for both (desk ~315, cliff >320).
+      // Live sensor values for dashboard: front ADC_2_5db, back A0 ADC_11db.
       globalTelemetry.cliffFrontMm = frontAdc;
-      // Raw GPIO 8 ADC_11db (0..4095): ~600–700 desk (pot max-CCW), ~rail cliff.
-      globalTelemetry.cliffBackMm = gBackCliffRaw11;
+      globalTelemetry.cliffBackMm = backRaw11;
       globalTelemetry.pickedUpAirborne = airborneHeld;
       globalTelemetry.touchActive = touched;
       globalTelemetry.currentPan = (uint8_t)smoothPan;
@@ -6475,6 +6577,20 @@ void TaskCore0Network(void *pvParameters) {
       aiVoiceDiagText(voiceDiag, sizeof(voiceDiag));
       doc["voiceDiag"] = voiceDiag;
       doc["volume"] = globalVoiceConfig.volume;
+      JsonObject mic = doc["mic"].to<JsonObject>();
+      mic["ready"] = micReady;
+      mic["slot"] = gMicSlot ? "right" : "left";
+      mic["rawPpL"] = (int32_t)gMicPpL;
+      mic["rawPpR"] = (int32_t)gMicPpR;
+      mic["frames"] = (uint32_t)gMicFramesTotal;
+      mic["rawWord"] = (int32_t)gMicRawWord;
+      mic["rawWordR"] = (int32_t)gMicRawWordR;
+      mic["sd"] = PIN_MIC_SD;
+      mic["ws"] = PIN_MIC_WS;
+      mic["sck"] = PIN_MIC_SCK;
+      mic["signalSeen"] = (bool)gMicSignalSeen;
+      mic["signalLive"] = penbotMicSignalLive();
+      mic["recoveries"] = 0u;
     }
     String resp;
     serializeJson(doc, resp);
@@ -7361,6 +7477,44 @@ void TaskCore0Network(void *pvParameters) {
       serializeJson(doc, payload);
       ws.textAll(payload);
       xSemaphoreGive(telemetryMutex);
+    }
+
+    // Push live voice status for web chat inside Core 0 when a client is connected.
+    if (ws.count() > 0) {
+      static char lastVoiceStage[12] = "";
+      static bool lastVoiceLocked = false, lastVoiceConvo = false;
+      static uint32_t voiceStageSinceMs = 0, lastVoiceSendMs = 0;
+      VoiceLive vl;
+      aiVoiceLive(&vl);
+      const char* vStage = "listen";
+      if (penbotAmpPlaying()) vStage = "speak";
+      else if (!strcmp(vl.stage, "RECORDING")) vStage = "record";
+      else if (!strcmp(vl.stage, "BUSY") || !strcmp(vl.stage, "TRANSCRIBING")) vStage = "transcribe";
+      else if (!strcmp(vl.stage, "THINKING")) vStage = "think";
+      else if (!strcmp(vl.stage, "SPEAKING")) vStage = "voice";
+      const bool vLocked = penbotVoiceSessionHold() || penbotVoiceTurnLocked();
+      const uint32_t nowV = millis();
+      const bool vChanged = strcmp(vStage, lastVoiceStage) != 0 ||
+                            vLocked != lastVoiceLocked || vl.convo != lastVoiceConvo;
+      if (strcmp(vStage, lastVoiceStage) != 0) voiceStageSinceMs = nowV;
+      if (vChanged || (uint32_t)(nowV - lastVoiceSendMs) >= 200u) {
+        strlcpy(lastVoiceStage, vStage, sizeof(lastVoiceStage));
+        lastVoiceLocked = vLocked;
+        lastVoiceConvo = vl.convo;
+        lastVoiceSendMs = nowV;
+        char vbuf[256];
+        snprintf(vbuf, sizeof(vbuf),
+                 "{\"voice\":{\"stage\":\"%s\",\"ms\":%lu,\"locked\":%s,\"convo\":%s,"
+                 "\"left\":%lu,\"total\":%lu,\"mic\":%.0f,\"floor\":%.0f,\"voiced\":%s,"
+                 "\"micOk\":%s}}",
+                 vStage, (unsigned long)(nowV - voiceStageSinceMs),
+                 vLocked ? "true" : "false", vl.convo ? "true" : "false",
+                 (unsigned long)vl.convoLeftMs, (unsigned long)vl.convoTotalMs,
+                 (double)penbotMicEnv(), (double)penbotMicFloor(),
+                 penbotMicVoiced() ? "true" : "false",
+                 penbotMicSignalLive() ? "true" : "false");
+        ws.textAll(vbuf);
+      }
     }
 
     vTaskDelay(pdMS_TO_TICKS(50)); // 20Hz live sensors / cliff / usonic

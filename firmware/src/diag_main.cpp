@@ -2,6 +2,8 @@
 #include <math.h>
 #include <Arduino.h>
 #include <ESP_I2S.h>
+#include <driver/i2s_std.h>
+#include <driver/gpio.h>
 #include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
@@ -27,7 +29,7 @@ static constexpr size_t RECORD_SECONDS = 3;
 static constexpr size_t TOTAL_SAMPLES = SAMPLE_RATE * RECORD_SECONDS; // 48,000 samples
 static constexpr size_t CHUNK_FRAMES = 256; // 256 stereo frames = 512 samples
 
-I2SClass micI2s(I2S_NUM_0);
+static i2s_chan_handle_t micRxChan = nullptr;
 I2SClass ampI2s(I2S_NUM_1);
 
 SPIClass* customSpi = nullptr;
@@ -250,20 +252,43 @@ void setup() {
     memset(recordBuffer, 0, TOTAL_SAMPLES * sizeof(int16_t));
   }
 
-  // --- 1. SETUP MICROPHONE (I2S_NUM_0, STEREO) ---
-  micI2s.setPins(PIN_MIC_SCK, PIN_MIC_WS, -1, PIN_MIC_SD);
-  micI2s.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  // --- 1. SETUP MICROPHONE (Native ESP-IDF driver/i2s_std.h on I2S_NUM_0) ---
+  i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  chanCfg.dma_desc_num = 6;
+  chanCfg.dma_frame_num = 256;
+  esp_err_t errNew = i2s_new_channel(&chanCfg, nullptr, &micRxChan);
+
+  i2s_std_config_t stdCfg = {};
+  stdCfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE);
+  stdCfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
+      I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  stdCfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
+  stdCfg.gpio_cfg.bclk = (gpio_num_t)PIN_MIC_SCK;
+  stdCfg.gpio_cfg.ws = (gpio_num_t)PIN_MIC_WS;
+  stdCfg.gpio_cfg.dout = I2S_GPIO_UNUSED;
+  stdCfg.gpio_cfg.din = (gpio_num_t)PIN_MIC_SD;
+  stdCfg.gpio_cfg.invert_flags.mclk_inv = false;
+  stdCfg.gpio_cfg.invert_flags.bclk_inv = false;
+  stdCfg.gpio_cfg.invert_flags.ws_inv = false;
+
+  esp_err_t errInit = (errNew == ESP_OK) ? i2s_channel_init_std_mode(micRxChan, &stdCfg) : errNew;
+  gpio_pullup_dis((gpio_num_t)PIN_MIC_SD);
+  gpio_pulldown_en((gpio_num_t)PIN_MIC_SD);
+  esp_err_t errEn = (errInit == ESP_OK) ? i2s_channel_enable(micRxChan) : errInit;
+  Serial.printf("[Mic] IDF i2s_std I2S0 new=%d init=%d en=%d SD=%d WS=%d SCK=%d (pulldown ON)\n",
+                (int)errNew, (int)errInit, (int)errEn,
+                (int)PIN_MIC_SD, (int)PIN_MIC_WS, (int)PIN_MIC_SCK);
 
   // --- 2. SETUP AMPLIFIER (I2S_NUM_1) ---
   ampI2s.setPins(PIN_AMP_BCLK, PIN_AMP_LRC, PIN_AMP_DIN);
   ampI2s.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
 
-  // --- 3. WARM-UP & CALIBRATE NOISE FLOOR (Discard first 250ms) ---
-  for (int k = 0; k < 15; k++) {
+  // --- 3. WARM-UP (discard first ~400 ms so INMP441 wakes up cleanly) ---
+  if (micRxChan && errEn == ESP_OK) {
     int32_t warmBuf[CHUNK_FRAMES * 2];
-    micI2s.readBytes((char*)warmBuf, sizeof(warmBuf));
-    for (size_t i = 0; i < CHUNK_FRAMES; i++) {
-      processCleanAudio(warmBuf[i * 2]);
+    for (int k = 0; k < 25; k++) {
+      size_t bytesRead = 0;
+      i2s_channel_read(micRxChan, warmBuf, sizeof(warmBuf), &bytesRead, pdMS_TO_TICKS(100));
     }
   }
 
@@ -275,27 +300,26 @@ void setup() {
   tft->setTextColor(ST77XX_WHITE);
   tft->setTextSize(2);
   tft->setCursor(14, 12);
-  tft->print("NOISE CANCEL");
+  tft->print("RAW MIC TEST");
   tft->setTextSize(1);
   tft->setCursor(14, 32);
-  tft->print("Adaptive Background Noise Suppression");
+  tft->print("IDF i2s_std — NO Filters / NO VAD");
 
   tft->fillRect(8, 50, 224, 52, 0x0010);
   tft->drawRect(8, 50, 224, 52, ST77XX_GREEN);
   tft->setTextColor(ST77XX_YELLOW);
   tft->setCursor(14, 56);
-  tft->print("ANC STATUS: ENGAGED");
+  tft->print("DRIVER: ESP-IDF i2s_std");
   tft->setTextColor(ST77XX_GREEN);
   tft->setCursor(14, 70);
-  tft->print("Surroundings: MUTED (-100dB)");
+  tft->print("Noise Suppress: OFF (raw 4x)");
   tft->setCursor(14, 84);
-  tft->print("Voice: Preserved & Amplified");
+  tft->print("SD=6 WS=4 SCK=5 (pulldown ON)");
 
   drawVuMeter(0, ST77XX_RED, true);
 
   Serial.println("\n=======================================================");
-  Serial.println(" ADAPTIVE NOISE SUPPRESSION & VAD INITIALIZED");
-  Serial.println(" Room/surrounding sounds are now actively rejected");
+  Serial.println(" RAW IDF i2s_std MIC LOOPBACK (NO FILTERS / NO VAD)");
   Serial.println("=======================================================\n");
 
   delay(400);
@@ -329,15 +353,50 @@ void loop() {
   int maxVoicePeak = 0;
 
   unsigned long lastVuTime = 0;
+  unsigned long lastLogTime = 0;
+  int32_t winLpp = 0, winRpp = 0;
+  int winRawPeak = 0;
+  uint32_t lastRawL = 0, lastRawR = 0;
+  static float rawDc = 0.0f;
 
   while (recordedSamples < TOTAL_SAMPLES) {
     int32_t micStereoRaw[CHUNK_FRAMES * 2];
-    size_t bytes = micI2s.readBytes((char*)micStereoRaw, sizeof(micStereoRaw));
+    size_t bytes = 0;
+    if (micRxChan) {
+      i2s_channel_read(micRxChan, micStereoRaw, sizeof(micStereoRaw), &bytes, pdMS_TO_TICKS(100));
+    }
     size_t frames = bytes / (2 * sizeof(int32_t));
+
+    if (frames > 0) {
+      int32_t lMin = INT32_MAX, lMax = INT32_MIN, rMin = INT32_MAX, rMax = INT32_MIN;
+      for (size_t i = 0; i < frames; i++) {
+        const int32_t l = micStereoRaw[i * 2] >> 16;
+        const int32_t r = micStereoRaw[i * 2 + 1] >> 16;
+        if (l < lMin) lMin = l;
+        if (l > lMax) lMax = l;
+        if (r < rMin) rMin = r;
+        if (r > rMax) rMax = r;
+      }
+      const int32_t curLpp = lMax - lMin;
+      const int32_t curRpp = rMax - rMin;
+      if (curLpp > winLpp) winLpp = curLpp;
+      if (curRpp > winRpp) winRpp = curRpp;
+      lastRawL = (uint32_t)micStereoRaw[0];
+      lastRawR = (uint32_t)micStereoRaw[1];
+    } else {
+      delay(2);
+      continue;
+    }
 
     int chunkPeak = 0;
     for (size_t i = 0; i < frames; i++) {
-      int16_t s = processCleanAudio(micStereoRaw[i * 2]);
+      // Raw unfiltered left slot with simple DC blocker + 4x gain (no VAD/ANC).
+      float x = (float)(micStereoRaw[i * 2] >> 16);
+      rawDc += (x - rawDc) * 0.005f;
+      int32_t out = (int32_t)((x - rawDc) * 4.0f);
+      if (out > 13500) out = 13500;
+      if (out < -13500) out = -13500;
+      int16_t s = (int16_t)out;
 
       if (recordBuffer && recordedSamples < TOTAL_SAMPLES) {
         recordBuffer[recordedSamples++] = s;
@@ -347,14 +406,22 @@ void loop() {
       if (absS > chunkPeak) chunkPeak = absS;
     }
 
+    if (chunkPeak > winRawPeak) winRawPeak = chunkPeak;
     if (chunkPeak > maxVoicePeak) maxVoicePeak = chunkPeak;
 
     // Fast delta VU meter update every 50ms
     if (millis() - lastVuTime > 50) {
       lastVuTime = millis();
       drawVuMeter(chunkPeak, ST77XX_RED);
-      Serial.printf("[RecordVU] Peak: %4d | Floor: %3.0f | VAD: %s\n", 
-                    chunkPeak, noiseFloor, voiceDetectedLive ? "VOICE" : "MUTE");
+    }
+    if (millis() - lastLogTime >= 250) {
+      lastLogTime = millis();
+      Serial.printf("[RecordVU] RawPeak:%4d | Lpp:%5ld Rpp:%5ld wL:%08lX wR:%08lX\n",
+                    winRawPeak, (long)winLpp, (long)winRpp,
+                    (unsigned long)lastRawL, (unsigned long)lastRawR);
+      winLpp = 0;
+      winRpp = 0;
+      winRawPeak = 0;
     }
   }
 

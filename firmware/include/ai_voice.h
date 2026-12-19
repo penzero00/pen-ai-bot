@@ -92,6 +92,17 @@ bool penbotTimeReady();
 bool penbotFormatClock12(char* buf, size_t len);
 bool penbotFormatClockSpoken(char* buf, size_t len);
 
+// Live voice pipeline state for the web UI.
+struct VoiceLive {
+  char stage[16];        // LISTENING / RECORDING / BUSY / TRANSCRIBING / THINKING / SPEAKING
+  bool convo;            // conversation window open
+  uint32_t convoLeftMs;  // silence timer left before the conversation ends
+  uint32_t convoTotalMs;
+};
+void aiVoiceLive(VoiceLive* v);
+// True only between amp start and stop (real speaker output).
+bool penbotAmpPlaying();
+
 void aiSetPhase(const char* phase, const char* heard, const char* reply);
 void aiCopyStatus(char* phase, size_t phaseLen, char* heard, size_t heardLen,
                   char* reply, size_t replyLen, bool* ready, bool* listening,
@@ -104,6 +115,7 @@ bool penbotMicVoiced();
 float penbotMicEnv();
 float penbotMicFloor();
 void penbotMicKeepFull(bool on);
+void penbotMicFlush();
 void penbotSetEmotion(EyeEmotion emotion);
 // Brief neck wiggle after a clearly emotional spoken reply (does not talk).
 void penbotNeckReact();
@@ -118,6 +130,9 @@ bool penbotEarBusy();
 void penbotMarkVoiceSession(uint32_t ms);
 void penbotClearVoiceSession();
 bool penbotVoiceSessionHold();
+void penbotMarkVoiceTurnLock(uint32_t ms);
+void penbotClearVoiceTurnLock();
+bool penbotVoiceTurnLocked();
 void penbotRunVoiceLoopback();
 // Local female neural "Hello" clip (Aria). No API key, no wake name.
 void penbotPlayClearVoiceTest();

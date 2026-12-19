@@ -9,7 +9,7 @@ ESP32-S3 DevKitC-1 (**N16R8**: 16MB Flash, 8MB Octal PSRAM) desk robot (`penbot`
 | Subsystem | Component | GPIO Pin(s) | Notes |
 | :--- | :--- | :--- | :--- |
 | Face Display | ST7789 240×240 IPS | `SCK`:17 `MOSI`:18 `DC`:39 `RST`:40 `BLK`:11 (or 3V3) | CS tied to GND |
-| Ears (Mic) | INMP441 / MSM261 I2S | `SD`:6 `WS`:4 `SCK`:5 | 3V3, L/R→GND (`I2S_NUM_0`); as-soldered 2026-12-17 |
+| Ears (Mic) | INMP441 / MSM261 I2S | `SD`:6 `WS`:4 `SCK`:5 | 3V3, L/R→GND, GND→GND (`I2S_NUM_0`); user-confirmed fixed 2026-12-18 — never probe/retry other pins |
 | Mouth (Amp) | MAX98357A I2S Amp | `BCLK`:15 `LRC`:16 `DIN`:7 | GAIN→GND (12dB), SD→3V3, VIN on 3V3 (`I2S_NUM_1`) |
 | Touch | Top Brass Screw | `TOUCH2`:2 | — |
 | Head ToF | *(removed)* | 41 open | VL53L0X uninstalled; GPIO 8 is back TCRT |

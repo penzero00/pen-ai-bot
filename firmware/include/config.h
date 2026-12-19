@@ -58,8 +58,8 @@
 #define PENBOT_MODEL_VERSION   "penbot v1"
 #define PENBOT_WAKE_NAME       "Chuwi"
 #define PENBOT_FIRMWARE_NAME   "PenBot Core Multi-Provider AI"
-#define PENBOT_FIRMWARE_VERSION "1.4.24"
-#define PENBOT_FIRMWARE_RELEASE "Nav Control normal size; Face Touch card matches eyes height"
+#define PENBOT_FIRMWARE_VERSION "1.4.43"
+#define PENBOT_FIRMWARE_RELEASE "Loosen mic sensitivity (+12dB 24-bit shift & softer VAD/RMS gates)"
 // Mic + speaker diagnostic build (env:voice-diag sets this to 1). Normal
 // firmware must leave it 0.
 #ifndef PENBOT_VOICE_DIAG
@@ -96,12 +96,12 @@
 #define USONIC_SPIKE_CONFIRM 2
 #define USONIC_FAIL_AS_CLOSE 6   // only after several misses, and only if already close
 
-// Dual TCRT5000 cliff sensors — BOTH D0, same analogRead path as front:
-//   Front D0 → GPIO 14   Back D0 → GPIO 8
+// Dual TCRT5000 cliff sensors:
+//   Front D0 → GPIO 14 (ADC_2_5db)   Back A0 → GPIO 8 (ADC_11db, auto-cal)
 // GPIO 8 is the only leftover ADC pin (1–20). GPIO 41 has no ADC (JTAG MTDI).
 // GPIO 47 is SPICLK_P — do not use. GPIO 38 is the DevKit RGB — NEVER use.
 // Hardware: front TCRT D0 on silkscreen 14 (Left J1 Pin 20).
-//            back TCRT D0 on silkscreen 8  (Left J1 Pin 12). Leave 41/47 open.
+//            back TCRT A0 on silkscreen 8  (Left J1 Pin 12). Leave 41/47 open.
 #define PIN_CLIFF_FRONT_R   14
 #define PIN_CLIFF_BACK_L    8
 #define PIN_CLIFF_CENTER_D0 PIN_CLIFF_FRONT_R  // legacy alias
@@ -114,25 +114,25 @@
 // Front ADC GPIO 14: 12-bit ADC_2_5db (~0–1.25 V):
 //   ~315  = desk SAFE (not red). Anything <= 320 is desk.
 //   >320  = lost desk / incoming cliff (CLIFF / red).
-// Back GPIO 8: pot max-CCW → desk ~600–700 at ADC_11db (0..3.1 V). Cannot
-// share front's 2.5dB path (saturates). Learn ref at boot; cliff → rail.
+// Back A0 GPIO 8: continuous analog voltage (independent of D0 pot/LED) on
+// ADC_11db (0..3.1 V), auto-calibrated to desk baseline at boot; cliff rises.
 #define CLIFF_DESK_MM       0
 #define CLIFF_AIR_MM        400
 #define CLIFF_ADC_DESK_MAX  320   // <=320 SAFE (315 is desk); >320 CLIFF
 #define CLIFF_ADC_HYST      12    // clear cliff only after under 308
 #define CLIFF_BACK_SCALE_DESK    280   // mapped desk band (below DESK_MAX-HYST)
-#define CLIFF_BACK_REF_DEFAULT   700   // pot max-CCW desk (~600–700 raw11)
-#define CLIFF_BACK_REF_MIN       400
-#define CLIFF_BACK_REF_MAX       3200  // allow high desk baselines; only rail is stuck
-#define CLIFF_BACK_TRIP_DELTA    280   // super-sensitive: desk 700 → trip ~980
-#define CLIFF_BACK_TRIP_FLOOR    900   // soft floor; pot-tuned cliff trips early
-#define CLIFF_BACK_TRIP_CEIL     3750
-#define CLIFF_BACK_CLEAR_HYST    120   // clear only after clearly back on desk
-#define CLIFF_BACK_STUCK_HIGH    4000  // true 3.3V rail only
+#define CLIFF_BACK_REF_DEFAULT   700   // fallback A0 desk baseline (raw11)
+#define CLIFF_BACK_REF_MIN       50    // A0 on bright desks can read below 400
+#define CLIFF_BACK_REF_MAX       3600  // allow high desk baselines; only rail is stuck
+#define CLIFF_BACK_TRIP_DELTA    260   // cliff trip offset above learned desk ref
+#define CLIFF_BACK_TRIP_FLOOR    350   // A0 analog floor for light or dark desks
+#define CLIFF_BACK_TRIP_CEIL     3850
+#define CLIFF_BACK_CLEAR_HYST    100   // clear only after clearly back on desk
+#define CLIFF_BACK_STUCK_HIGH    4050  // true 3.3V rail only
 #define CLIFF_BACK_STUCK_CLEAR   3500
 #define CLIFF_BACK_STUCK_RUN_MS  2500  // rail this long while front=desk → sensor fault, ignore back
 #define CLIFF_BACK_FAULT_CLEAR_MS 600  // must read below rail this long to re-trust back
-#define CLIFF_BACK_D0_AS_CLIFF   1     // gpio HIGH also votes cliff (fast edge)
+#define CLIFF_BACK_D0_AS_CLIFF   0     // A0 analog mode on GPIO 8 (disable D0 digital vote)
 #define CLIFF_BACK_11DB_MV       3100
 #define CLIFF_BACK_25DB_MV       1250
 #define CLIFF_BACK_MV_TRIP       400
@@ -219,7 +219,7 @@
 #define PIN_SERVO_NECK_PAN  21  // 180° Neck Pan
 // GPIO 38 = DevKit RGB LED only — do not wire sensors here
 // GPIO 14 = cliff FRONT D0 (ADC_2_5db)
-// GPIO 8  = cliff BACK D0 (ADC_11db pot-tuned). GPIO 41/47 left open.
+// GPIO 8  = cliff BACK A0 (ADC_11db auto-cal at boot). GPIO 41/47 left open.
 
 // --- 5. KINEMATICS & SAFETY THRESHOLDS ---
 // Red-zone at ~10 cm (well outside HC-SR04's <3 cm physical blind zone).
